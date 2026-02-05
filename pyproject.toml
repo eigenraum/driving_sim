@@ -26,6 +26,7 @@ build-backend = "setuptools.build_meta"
 dev = [
     "ruff",
     "pre-commit",
+    "pytest",
 ]
 
 [project.scripts]
