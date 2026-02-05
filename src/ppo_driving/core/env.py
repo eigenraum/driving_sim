@@ -70,6 +70,30 @@ class MultiAgentEnv:
         obs = self.observation_model.compute(next_state)
         return EnvStep(state=next_state, obs=obs, reward=reward, done=done, info=info)
 
+    def reset_done(self, state: VehicleState, done: torch.Tensor) -> VehicleState:
+        mask = done.bool()
+        if not mask.any():
+            return state
+
+        batch_size, num_vehicles = state.pos.shape[:2]
+        new_state = random_state(
+            self.config,
+            self.road_map,
+            self.device,
+            self._generator,
+            batch_size=batch_size,
+            num_vehicles=num_vehicles,
+        )
+
+        state.pos = torch.where(mask.unsqueeze(-1), new_state.pos, state.pos)
+        state.heading = torch.where(mask, new_state.heading, state.heading)
+        state.speed = torch.where(mask, new_state.speed, state.speed)
+        state.length = torch.where(mask, new_state.length, state.length)
+        state.width = torch.where(mask, new_state.width, state.width)
+        state.active = torch.where(mask, new_state.active, state.active)
+        state.s = None
+        return state
+
     def _done_mask(self, state: VehicleState, info: dict[str, torch.Tensor]) -> torch.Tensor:
         dl, dr = self.road_map.distance_to_boundaries(state.pos)
         offroad = (dl < 0) | (dr < 0)
