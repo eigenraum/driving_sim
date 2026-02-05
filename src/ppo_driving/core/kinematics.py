@@ -3,7 +3,7 @@ from __future__ import annotations
 import torch
 
 from .config import VehicleGeometry, VehicleLimits
-from .state import VehicleState, Action
+from .state import Action, VehicleState
 from .utils import wrap_angle
 
 

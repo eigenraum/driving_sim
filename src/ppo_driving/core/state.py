@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+
 import torch
 
 
@@ -14,7 +15,7 @@ class VehicleState:
     active: torch.Tensor  # [B, N] boolean mask
     s: torch.Tensor | None = None  # longitudinal coord for rewards/relations
 
-    def clone(self) -> "VehicleState":
+    def clone(self) -> VehicleState:
         return VehicleState(
             pos=self.pos.clone(),
             heading=self.heading.clone(),

@@ -2,12 +2,11 @@ from __future__ import annotations
 
 import argparse
 import sys
-from typing import Optional
 
 import torch
 
 from ppo_driving.core.config import SimulationConfig
-from ppo_driving.core.maps import StraightMap, CircleMap, BaseMap
+from ppo_driving.core.maps import BaseMap, CircleMap, StraightMap
 from ppo_driving.core.policy import ConstantSpeedPolicy
 from ppo_driving.core.rewards import RewardFunction
 from ppo_driving.core.simulator import Simulator
@@ -32,7 +31,7 @@ def run_steps(
     sim: Simulator,
     state,
     steps: int,
-    renderer: Optional[PygameRenderer],
+    renderer: PygameRenderer | None,
     debug: bool,
 ) -> tuple:
     for k in range(steps):
@@ -47,7 +46,7 @@ def run_steps(
     return state, True
 
 
-def interactive_loop(sim: Simulator, state, renderer: Optional[PygameRenderer], debug: bool) -> None:
+def interactive_loop(sim: Simulator, state, renderer: PygameRenderer | None, debug: bool) -> None:
     print("Interactive CLI. Commands: step [n], run [n], reset, stats, quit")
     step_counter = 0
     while True:

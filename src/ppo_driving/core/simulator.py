@@ -1,8 +1,6 @@
 from __future__ import annotations
 
-import math
 from dataclasses import dataclass
-from typing import Dict, List, Optional, Tuple
 
 import torch
 
@@ -12,7 +10,7 @@ from .maps import BaseMap
 from .observation import ObservationModel
 from .policy import BasePolicy
 from .rewards import RewardFunction
-from .state import Action, VehicleState
+from .state import VehicleState
 
 
 @dataclass
@@ -20,7 +18,7 @@ class StepResult:
     state: VehicleState
     obs: torch.Tensor
     reward: torch.Tensor
-    info: Dict[str, torch.Tensor]
+    info: dict[str, torch.Tensor]
 
 
 class Simulator:
@@ -46,8 +44,8 @@ class Simulator:
 
     def reset(
         self,
-        batch_size: Optional[int] = None,
-        num_vehicles: Optional[int] = None,
+        batch_size: int | None = None,
+        num_vehicles: int | None = None,
     ) -> VehicleState:
         b = batch_size or self.config.batch_size
         n = num_vehicles or self.config.num_vehicles
@@ -91,8 +89,8 @@ class Simulator:
         reward, info = self.reward_fn.compute(next_state, self.config.dt)
         return StepResult(state=next_state, obs=obs, reward=reward, info=info)
 
-    def rollout(self, state: VehicleState, steps: int) -> List[StepResult]:
-        results: List[StepResult] = []
+    def rollout(self, state: VehicleState, steps: int) -> list[StepResult]:
+        results: list[StepResult] = []
         current = state
         for _ in range(steps):
             result = self.step(current)

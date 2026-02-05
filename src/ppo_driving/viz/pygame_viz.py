@@ -1,12 +1,10 @@
 from __future__ import annotations
 
 import math
-from typing import Tuple
 
 import pygame
-import torch
 
-from ppo_driving.core.maps import BaseMap, StraightMap, CircleMap
+from ppo_driving.core.maps import BaseMap, CircleMap, StraightMap
 from ppo_driving.core.state import VehicleState
 
 
@@ -14,7 +12,7 @@ class PygameRenderer:
     def __init__(
         self,
         road_map: BaseMap,
-        window_size: Tuple[int, int] = (900, 900),
+        window_size: tuple[int, int] = (900, 900),
         fps: int = 30,
     ) -> None:
         pygame.init()
@@ -29,7 +27,7 @@ class PygameRenderer:
         self.center, self.scale = self._infer_view()
         self.font = pygame.font.SysFont("Arial", 14)
 
-    def _infer_view(self) -> Tuple[Tuple[float, float], float]:
+    def _infer_view(self) -> tuple[tuple[float, float], float]:
         w, h = self.window_size
         if isinstance(self.road_map, StraightMap):
             center = (self.road_map.length() / 2.0, 0.0)
@@ -47,7 +45,7 @@ class PygameRenderer:
         pygame.quit()
         self.closed = True
 
-    def world_to_screen(self, x: float, y: float) -> Tuple[int, int]:
+    def world_to_screen(self, x: float, y: float) -> tuple[int, int]:
         cx, cy = self.center
         sx = (x - cx) * self.scale + (self.window_size[0] / 2.0)
         sy = (self.window_size[1] / 2.0) - (y - cy) * self.scale
@@ -63,7 +61,13 @@ class PygameRenderer:
             x3, y3 = self.world_to_screen(self.road_map.length(), half)
             pygame.draw.line(self.screen, (200, 200, 200), (x0, y0), (x1, y1), 2)
             pygame.draw.line(self.screen, (200, 200, 200), (x2, y2), (x3, y3), 2)
-            pygame.draw.line(self.screen, (80, 80, 80), self.world_to_screen(0.0, 0.0), self.world_to_screen(self.road_map.length(), 0.0), 1)
+            pygame.draw.line(
+                self.screen,
+                (80, 80, 80),
+                self.world_to_screen(0.0, 0.0),
+                self.world_to_screen(self.road_map.length(), 0.0),
+                1,
+            )
         elif isinstance(self.road_map, CircleMap):
             center = self.world_to_screen(0.0, 0.0)
             outer = int((self.road_map.radius + self.road_map.lane_width / 2.0) * self.scale)
@@ -73,7 +77,15 @@ class PygameRenderer:
         else:
             pass
 
-    def _draw_vehicle(self, x: float, y: float, heading: float, length: float, width: float, color: Tuple[int, int, int]) -> None:
+    def _draw_vehicle(
+        self,
+        x: float,
+        y: float,
+        heading: float,
+        length: float,
+        width: float,
+        color: tuple[int, int, int],
+    ) -> None:
         half_l = length / 2.0
         half_w = width / 2.0
         corners = [
@@ -94,7 +106,13 @@ class PygameRenderer:
         # heading indicator
         fx = x + math.cos(heading) * half_l
         fy = y + math.sin(heading) * half_l
-        pygame.draw.line(self.screen, (255, 255, 255), self.world_to_screen(x, y), self.world_to_screen(fx, fy), 2)
+        pygame.draw.line(
+            self.screen,
+            (255, 255, 255),
+            self.world_to_screen(x, y),
+            self.world_to_screen(fx, fy),
+            2,
+        )
 
     def render(self, state: VehicleState, info_text: str | None = None) -> bool:
         if self.closed:

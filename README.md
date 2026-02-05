@@ -14,13 +14,18 @@ This project implements the Chapter 3 simulator from the Sackmann dissertation, 
 
 ## Requirements
 - Python 3.10+
-- `torch`
-- `pygame`
 
-Install dependencies:
+Install (recommended, editable with dev tools):
 
 ```bash
-pip install torch pygame
+pip install -e ".[dev]"
+pre-commit install
+```
+
+Or install runtime deps only:
+
+```bash
+pip install -e .
 ```
 
 ## CLI Usage
@@ -28,6 +33,12 @@ Run a simple simulation:
 
 ```bash
 python -m ppo_driving.cli --map straight --steps 200 --vehicles 12 --render
+```
+
+Or use the script entrypoint:
+
+```bash
+ppo-driving --map straight --steps 200 --vehicles 12 --render
 ```
 
 Interactive CLI (step/run/reset):

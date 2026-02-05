@@ -38,7 +38,9 @@ class ObservationModel:
         curvature = self.road_map.curvature_at_s(s_look)
 
         # Preceding vehicle
-        idx, dist = compute_preceding(s, active, track_length=track_len if self.road_map.wrap else None)
+        idx, dist = compute_preceding(
+            s, active, track_length=track_len if self.road_map.wrap else None
+        )
         idx = idx.to(torch.long)
         v_pre = torch.gather(state.speed, 1, idx)
         len_pre = torch.gather(state.length, 1, idx)
@@ -99,7 +101,11 @@ class ObservationModel:
         # Mask inactive vehicles
         obs = torch.where(active.unsqueeze(-1), obs, torch.zeros_like(obs))
 
-        if self.config.standardize and self.config.means is not None and self.config.stds is not None:
+        if (
+            self.config.standardize
+            and self.config.means is not None
+            and self.config.stds is not None
+        ):
             means = torch.tensor(self.config.means, device=device).view(1, 1, -1)
             stds = torch.tensor(self.config.stds, device=device).view(1, 1, -1)
             stds = torch.where(stds == 0, torch.ones_like(stds), stds)

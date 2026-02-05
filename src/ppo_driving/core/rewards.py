@@ -12,7 +12,9 @@ class RewardFunction:
         self.config = config
         self.road_map = road_map
 
-    def compute(self, state: VehicleState, dt: float) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+    def compute(
+        self, state: VehicleState, dt: float
+    ) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
         # Forward progress along lane direction
         lane_dir = self.road_map.lane_direction(state.pos)
         velocity = torch.stack(
