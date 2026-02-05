@@ -6,11 +6,13 @@ This project implements the Chapter 3 simulator from the Sackmann dissertation, 
 - Kinematic bicycle model (steering + acceleration) with realistic limits
 - Batched simulation across multiple traffic situations and vehicles
 - Observation vector aligned with Table 3.1 (22 features, with defaults)
+- Ray-based perception option (distances to vehicles + lane boundaries)
 - Simple maps (straight road, circle track)
 - Pluggable policy module (default: constant-speed lane following)
 - Configurable reward function
 - Optional pygame visualization
 - CLI with interactive mode for debugging
+- Multi-agent RL environment wrapper (`MultiAgentEnv`)
 
 ## Requirements
 - Python 3.10+
@@ -51,6 +53,7 @@ Helpful flags:
 - `--debug` prints mean reward/speed per step
 - `--batch` runs multiple situations in parallel (render shows the first one)
 - `--target-speed` changes the constant-speed policy target
+- `--obs-type ray` uses ray-based observations (see `--num-rays`, `--ray-fov`, `--ray-range`)
 
 ## Notes
 The simulator is written to be easy to extend. Replace:

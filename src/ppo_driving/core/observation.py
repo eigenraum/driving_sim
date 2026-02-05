@@ -2,14 +2,19 @@ from __future__ import annotations
 
 import torch
 
-from .config import ObservationConfig
-from .maps import BaseMap
+from .config import ObservationConfig, RayObservationConfig
+from .maps import BaseMap, CircleMap, StraightMap
 from .relations import compute_preceding
 from .state import VehicleState
-from .utils import wrap_angle
+from .utils import unit_vector, wrap_angle
 
 
-class ObservationModel:
+class ObservationModelBase:
+    def compute(self, state: VehicleState) -> torch.Tensor:
+        raise NotImplementedError
+
+
+class FeatureObservationModel(ObservationModelBase):
     def __init__(self, config: ObservationConfig, road_map: BaseMap) -> None:
         self.config = config
         self.road_map = road_map
@@ -112,3 +117,138 @@ class ObservationModel:
             obs = (obs - means) / stds
 
         return obs
+
+
+class RayObservationModel(ObservationModelBase):
+    def __init__(self, config: RayObservationConfig, road_map: BaseMap) -> None:
+        self.config = config
+        self.road_map = road_map
+        self.registered_angles = torch.linspace(
+            -config.fov / 2.0, config.fov / 2.0, config.num_rays
+        )
+
+    def compute(self, state: VehicleState) -> torch.Tensor:
+        device = state.pos.device
+        active = state.active
+
+        angles = self.registered_angles.to(device)
+        ray_angles = state.heading.unsqueeze(-1) + angles.view(1, 1, -1)
+        ray_dirs = torch.stack([torch.cos(ray_angles), torch.sin(ray_angles)], dim=-1)
+        ray_dirs = unit_vector(ray_dirs)
+
+        vehicle_hits = self._ray_vehicle_distances(state, ray_dirs)
+        boundary_hits = self._ray_boundary_distances(state, ray_dirs)
+
+        vehicle_hits = torch.clamp(vehicle_hits, 0.0, self.config.max_range)
+        boundary_hits = torch.clamp(boundary_hits, 0.0, self.config.max_range)
+
+        if self.config.normalize:
+            vehicle_hits = vehicle_hits / self.config.max_range
+            boundary_hits = boundary_hits / self.config.max_range
+
+        features = [vehicle_hits, boundary_hits]
+        if self.config.include_speed:
+            speed = state.speed.unsqueeze(-1)
+            if self.config.normalize:
+                speed = speed / max(self.config.max_range, 1.0)
+            features.append(speed)
+
+        obs = torch.cat(features, dim=-1)
+        obs = torch.where(active.unsqueeze(-1), obs, torch.zeros_like(obs))
+        return obs
+
+    def _ray_vehicle_distances(self, state: VehicleState, ray_dirs: torch.Tensor) -> torch.Tensor:
+        pos = state.pos
+        b, n, _ = pos.shape
+        r = 0.5 * torch.max(state.length, state.width)
+
+        pos_i = pos.unsqueeze(2)  # [B, N, 1, 2]
+        pos_j = pos.unsqueeze(1)  # [B, 1, N, 2]
+        oc = pos_j - pos_i  # [B, N, N, 2]
+        oc = oc.unsqueeze(-2)  # [B, N, N, 1, 2]
+        dirs = ray_dirs.unsqueeze(2)  # [B, N, 1, R, 2]
+
+        t_ca = (oc * dirs).sum(dim=-1)  # [B, N, N, R]
+        oc2 = (oc * oc).sum(dim=-1)  # [B, N, N, 1]
+        d2 = oc2 - t_ca**2
+
+        r_j = r.unsqueeze(1).unsqueeze(-1)  # [B, 1, N, 1]
+        r2 = r_j**2
+
+        t_hc = torch.sqrt(torch.clamp(r2 - d2, min=0.0))
+        t0 = t_ca - t_hc
+        t1 = t_ca + t_hc
+        t = torch.where(t0 > 0, t0, t1)
+
+        hit = (d2 <= r2) & (t_ca >= 0)
+
+        eye = torch.eye(n, device=pos.device, dtype=torch.bool).view(1, n, n, 1)
+        hit = hit & (~eye)
+
+        active_i = state.active.unsqueeze(-1).unsqueeze(-1)
+        active_j = state.active.unsqueeze(1).unsqueeze(-1)
+        hit = hit & active_i & active_j
+
+        t = torch.where(hit, t, torch.full_like(t, float("inf")))
+        dist, _ = torch.min(t, dim=2)
+        dist = torch.where(torch.isfinite(dist), dist, torch.full_like(dist, self.config.max_range))
+        return dist
+
+    def _ray_boundary_distances(self, state: VehicleState, ray_dirs: torch.Tensor) -> torch.Tensor:
+        if isinstance(self.road_map, StraightMap):
+            return self._ray_straight_boundaries(state, ray_dirs)
+        if isinstance(self.road_map, CircleMap):
+            return self._ray_circle_boundaries(state, ray_dirs)
+        return torch.full(ray_dirs.shape[:-1], self.config.max_range, device=ray_dirs.device)
+
+    def _ray_straight_boundaries(self, state: VehicleState, ray_dirs: torch.Tensor) -> torch.Tensor:
+        pos = state.pos
+        y = pos[..., 1].unsqueeze(-1)
+        dy = ray_dirs[..., 1]
+        half = self.road_map.lane_width / 2.0
+        y_top = half
+        y_bottom = -half
+
+        eps = 1e-6
+        dy_safe = torch.where(torch.abs(dy) < eps, torch.full_like(dy, eps), dy)
+
+        t_top = (y_top - y) / dy_safe
+        t_bottom = (y_bottom - y) / dy_safe
+        t_top = torch.where(t_top >= 0, t_top, torch.full_like(t_top, float("inf")))
+        t_bottom = torch.where(t_bottom >= 0, t_bottom, torch.full_like(t_bottom, float("inf")))
+
+        dist = torch.minimum(t_top, t_bottom)
+        dist = torch.where(torch.isfinite(dist), dist, torch.full_like(dist, self.config.max_range))
+        return dist
+
+    def _ray_circle_boundaries(self, state: VehicleState, ray_dirs: torch.Tensor) -> torch.Tensor:
+        pos = state.pos.unsqueeze(-2)
+        dirs = ray_dirs
+
+        inner = self.road_map.radius - (self.road_map.lane_width / 2.0)
+        outer = self.road_map.radius + (self.road_map.lane_width / 2.0)
+
+        dist_inner = self._ray_circle_intersection(pos, dirs, inner)
+        dist_outer = self._ray_circle_intersection(pos, dirs, outer)
+
+        dist = torch.minimum(dist_inner, dist_outer)
+        dist = torch.where(torch.isfinite(dist), dist, torch.full_like(dist, self.config.max_range))
+        return dist
+
+    def _ray_circle_intersection(
+        self, pos: torch.Tensor, dirs: torch.Tensor, radius: float
+    ) -> torch.Tensor:
+        oc2 = (pos * pos).sum(dim=-1)
+        t_ca = (pos * dirs).sum(dim=-1)
+        d2 = oc2 - t_ca**2
+        r2 = radius**2
+        t_hc = torch.sqrt(torch.clamp(r2 - d2, min=0.0))
+        t0 = -t_ca - t_hc
+        t1 = -t_ca + t_hc
+        t = torch.where(t0 > 0, t0, t1)
+        hit = (d2 <= r2) & (t >= 0)
+        t = torch.where(hit, t, torch.full_like(t, float("inf")))
+        return t
+
+
+ObservationModel = FeatureObservationModel

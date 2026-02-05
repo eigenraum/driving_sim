@@ -5,9 +5,10 @@ from dataclasses import dataclass
 import torch
 
 from .config import SimulationConfig
+from .initialization import random_state
 from .kinematics import KinematicBicycleModel
 from .maps import BaseMap
-from .observation import ObservationModel
+from .observation import FeatureObservationModel, RayObservationModel
 from .policy import BasePolicy
 from .rewards import RewardFunction
 from .state import VehicleState
@@ -36,7 +37,10 @@ class Simulator:
         self.device = torch.device(config.device)
 
         self.kinematics = KinematicBicycleModel(config.geometry, config.limits)
-        self.observation_model = ObservationModel(config.observation, road_map)
+        if config.observation_type == "ray":
+            self.observation_model = RayObservationModel(config.ray_observation, road_map)
+        else:
+            self.observation_model = FeatureObservationModel(config.observation, road_map)
 
         self._generator = torch.Generator(device=self.device)
         if config.seed is not None:
@@ -50,37 +54,7 @@ class Simulator:
         b = batch_size or self.config.batch_size
         n = num_vehicles or self.config.num_vehicles
 
-        pos, heading = self.road_map.sample_positions(b, n, self.device, self._generator)
-
-        length = (
-            torch.randn((b, n), device=self.device, generator=self._generator)
-            * self.config.geometry.length_std
-            + self.config.geometry.length_mean
-        )
-        width = (
-            torch.randn((b, n), device=self.device, generator=self._generator)
-            * self.config.geometry.width_std
-            + self.config.geometry.width_mean
-        )
-        length = torch.clamp(length, 3.5, 6.0)
-        width = torch.clamp(width, 1.5, 2.5)
-
-        speed = torch.rand((b, n), device=self.device, generator=self._generator) * (
-            self.config.reward.target_speed * 1.5
-        )
-
-        active = torch.ones((b, n), device=self.device, dtype=torch.bool)
-
-        state = VehicleState(
-            pos=pos,
-            heading=heading,
-            speed=speed,
-            length=length,
-            width=width,
-            active=active,
-            s=None,
-        )
-        return state
+        return random_state(self.config, self.road_map, self.device, self._generator, b, n)
 
     def step(self, state: VehicleState) -> StepResult:
         obs = self.observation_model.compute(state)

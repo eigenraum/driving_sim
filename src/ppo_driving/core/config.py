@@ -54,6 +54,15 @@ class ObservationConfig:
 
 
 @dataclass
+class RayObservationConfig:
+    num_rays: int = 9
+    fov: float = math.pi
+    max_range: float = 50.0
+    include_speed: bool = True
+    normalize: bool = True
+
+
+@dataclass
 class RewardConfig:
     progress_weight: float = 1.0
     lane_keep_weight: float = 0.5
@@ -69,7 +78,9 @@ class SimulationConfig:
     num_vehicles: int = 8
     device: str = "cpu"
     seed: int | None = None
+    observation_type: str = "feature"
     geometry: VehicleGeometry = field(default_factory=VehicleGeometry)
     limits: VehicleLimits = field(default_factory=VehicleLimits)
     observation: ObservationConfig = field(default_factory=ObservationConfig)
+    ray_observation: RayObservationConfig = field(default_factory=RayObservationConfig)
     reward: RewardConfig = field(default_factory=RewardConfig)

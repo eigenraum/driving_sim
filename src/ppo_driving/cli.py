@@ -83,6 +83,10 @@ def interactive_loop(sim: Simulator, state, renderer: PygameRenderer | None, deb
 def main() -> None:
     parser = argparse.ArgumentParser(description="PPO Driving Simulator")
     parser.add_argument("--map", default="straight", choices=["straight", "circle"])
+    parser.add_argument("--obs-type", default="feature", choices=["feature", "ray"])
+    parser.add_argument("--num-rays", type=int, default=9)
+    parser.add_argument("--ray-fov", type=float, default=3.14159)
+    parser.add_argument("--ray-range", type=float, default=50.0)
     parser.add_argument("--batch", type=int, default=1)
     parser.add_argument("--vehicles", type=int, default=8)
     parser.add_argument("--steps", type=int, default=200)
@@ -104,6 +108,10 @@ def main() -> None:
         device=args.device,
         seed=args.seed,
     )
+    config.observation_type = args.obs_type
+    config.ray_observation.num_rays = args.num_rays
+    config.ray_observation.fov = args.ray_fov
+    config.ray_observation.max_range = args.ray_range
     config.reward.target_speed = args.target_speed
 
     road_map = build_map(args.map)

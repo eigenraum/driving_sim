@@ -33,7 +33,7 @@ class RewardFunction:
         speed_penalty = torch.abs(state.speed - self.config.target_speed)
 
         # Collision detection (circle approximation)
-        collision = self._collision_mask(state)
+        collision = self.collision_mask(state)
 
         reward = (
             self.config.progress_weight * progress
@@ -52,7 +52,7 @@ class RewardFunction:
         }
         return reward, info
 
-    def _collision_mask(self, state: VehicleState) -> torch.Tensor:
+    def collision_mask(self, state: VehicleState) -> torch.Tensor:
         pos = state.pos
         b, n, _ = pos.shape
         if n <= 1:
