@@ -1,6 +1,8 @@
-# PPO Driving Simulator (Chapter 3)
+# PPO Driving Simulator 
 
-This project implements the Chapter 3 simulator from the Sackmann dissertation, with a kinematic bicycle model, batched vectorized simulation in PyTorch, modular policies and rewards, and an optional pygame visualizer.
+**Warning:** This codebase is entirely AI-generated. It has not been reviewed by a human engineer.
+
+This project implements a microscopic driving simulator, with a kinematic bicycle model, batched vectorized simulation in PyTorch, modular policies and rewards, and an optional pygame visualizer.
 
 ## Features
 - Kinematic bicycle model (steering + acceleration) with realistic limits
@@ -41,6 +43,19 @@ Or use the script entrypoint:
 
 ```bash
 ppo-driving --map straight --steps 200 --vehicles 12 --render
+```
+
+## PPO Training (Multi-Agent)
+All agents share a single policy and their experiences are aggregated in a central buffer.
+
+```bash
+ppo-driving-train --map straight --batch 4 --vehicles 12 --updates 200
+```
+
+Ray observations for training:
+
+```bash
+ppo-driving-train --obs-type ray --num-rays 11 --ray-fov 3.14159 --ray-range 60
 ```
 
 Interactive CLI (step/run/reset):
