@@ -1,0 +1,135 @@
+from __future__ import annotations
+
+import argparse
+import sys
+from typing import Optional
+
+import torch
+
+from ppo_driving.core.config import SimulationConfig
+from ppo_driving.core.maps import StraightMap, CircleMap, BaseMap
+from ppo_driving.core.policy import ConstantSpeedPolicy
+from ppo_driving.core.rewards import RewardFunction
+from ppo_driving.core.simulator import Simulator
+from ppo_driving.viz.pygame_viz import PygameRenderer
+
+
+def build_map(name: str) -> BaseMap:
+    if name == "straight":
+        return StraightMap(length=200.0, lane_width=7.0)
+    if name == "circle":
+        return CircleMap(radius=25.0, lane_width=7.0, clockwise=False)
+    raise ValueError(f"Unknown map: {name}")
+
+
+def summarize(step: int, reward: torch.Tensor, state_speed: torch.Tensor) -> str:
+    r = reward.mean().item()
+    v = state_speed.mean().item()
+    return f"step={step} mean_reward={r:.3f} mean_speed={v:.2f}"
+
+
+def run_steps(
+    sim: Simulator,
+    state,
+    steps: int,
+    renderer: Optional[PygameRenderer],
+    debug: bool,
+) -> tuple:
+    for k in range(steps):
+        result = sim.step(state)
+        state = result.state
+        if renderer is not None:
+            info_text = summarize(k, result.reward, state.speed) if debug else None
+            if not renderer.render(state, info_text=info_text):
+                return state, False
+        if debug and renderer is None:
+            print(summarize(k, result.reward, state.speed))
+    return state, True
+
+
+def interactive_loop(sim: Simulator, state, renderer: Optional[PygameRenderer], debug: bool) -> None:
+    print("Interactive CLI. Commands: step [n], run [n], reset, stats, quit")
+    step_counter = 0
+    while True:
+        try:
+            raw = input("sim> ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("")
+            break
+        if not raw:
+            continue
+        parts = raw.split()
+        cmd = parts[0].lower()
+        arg = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 1
+
+        if cmd in {"q", "quit", "exit"}:
+            break
+        if cmd == "reset":
+            state = sim.reset()
+            step_counter = 0
+            print("State reset.")
+            continue
+        if cmd == "stats":
+            print(summarize(step_counter, torch.zeros_like(state.speed), state.speed))
+            continue
+        if cmd in {"step", "run"}:
+            state, ok = run_steps(sim, state, arg, renderer, debug)
+            step_counter += arg
+            if not ok:
+                break
+            continue
+        print("Unknown command.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="PPO Driving Simulator")
+    parser.add_argument("--map", default="straight", choices=["straight", "circle"])
+    parser.add_argument("--batch", type=int, default=1)
+    parser.add_argument("--vehicles", type=int, default=8)
+    parser.add_argument("--steps", type=int, default=200)
+    parser.add_argument("--dt", type=float, default=0.2)
+    parser.add_argument("--device", default="cpu")
+    parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--render", action="store_true")
+    parser.add_argument("--fps", type=int, default=30)
+    parser.add_argument("--target-speed", type=float, default=8.0)
+    parser.add_argument("--debug", action="store_true")
+    parser.add_argument("--interactive", action="store_true")
+
+    args = parser.parse_args()
+
+    config = SimulationConfig(
+        dt=args.dt,
+        batch_size=args.batch,
+        num_vehicles=args.vehicles,
+        device=args.device,
+        seed=args.seed,
+    )
+    config.reward.target_speed = args.target_speed
+
+    road_map = build_map(args.map)
+    policy = ConstantSpeedPolicy(road_map, target_speed=args.target_speed)
+    reward_fn = RewardFunction(config.reward, road_map)
+
+    sim = Simulator(config, road_map, policy, reward_fn)
+    state = sim.reset()
+
+    renderer = None
+    if args.render:
+        renderer = PygameRenderer(road_map, fps=args.fps)
+
+    if args.interactive:
+        interactive_loop(sim, state, renderer, args.debug)
+        if renderer is not None:
+            renderer.close()
+        return
+
+    _, ok = run_steps(sim, state, args.steps, renderer, args.debug)
+    if renderer is not None:
+        renderer.close()
+    if not ok:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
