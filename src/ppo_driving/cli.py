@@ -39,7 +39,10 @@ def run_steps(
         state = result.state
         if renderer is not None:
             info_text = summarize(k, result.reward, state.speed) if debug else None
-            if not renderer.render(state, info_text=info_text):
+            obs = None
+            if renderer.show_observation:
+                obs = sim.observation_model.compute(state)
+            if not renderer.render(state, info_text=info_text, obs=obs):
                 return state, False
         if debug and renderer is None:
             print(summarize(k, result.reward, state.speed))
@@ -87,6 +90,8 @@ def main() -> None:
     parser.add_argument("--num-rays", type=int, default=9)
     parser.add_argument("--ray-fov", type=float, default=3.14159)
     parser.add_argument("--ray-range", type=float, default=50.0)
+    parser.add_argument("--render-obs", action="store_true")
+    parser.add_argument("--obs-actor", type=int, default=None)
     parser.add_argument("--batch", type=int, default=1)
     parser.add_argument("--vehicles", type=int, default=8)
     parser.add_argument("--steps", type=int, default=200)
@@ -123,7 +128,17 @@ def main() -> None:
 
     renderer = None
     if args.render:
-        renderer = PygameRenderer(road_map, fps=args.fps)
+        if args.render_obs and args.obs_actor is None:
+            raise ValueError("--render-obs requires --obs-actor to select a single actor.")
+        if args.render_obs and args.obs_type != "ray":
+            raise ValueError("--render-obs is only supported with --obs-type ray.")
+        renderer = PygameRenderer(
+            road_map,
+            fps=args.fps,
+            show_observation=args.render_obs,
+            obs_actor=args.obs_actor,
+            ray_config=config.ray_observation if args.obs_type == "ray" else None,
+        )
 
     if args.interactive:
         interactive_loop(sim, state, renderer, args.debug)

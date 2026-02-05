@@ -54,6 +54,8 @@ Helpful flags:
 - `--batch` runs multiple situations in parallel (render shows the first one)
 - `--target-speed` changes the constant-speed policy target
 - `--obs-type ray` uses ray-based observations (see `--num-rays`, `--ray-fov`, `--ray-range`)
+- `--render-obs --obs-actor 0` overlays ray observations for a single actor
+- `--render-obs --obs-actor 0` overlays ray observations for a single selected vehicle (requires `--obs-type ray`)
 
 ## Notes
 The simulator is written to be easy to extend. Replace:

@@ -3,7 +3,9 @@ from __future__ import annotations
 import math
 
 import pygame
+import torch
 
+from ppo_driving.core.config import RayObservationConfig
 from ppo_driving.core.maps import BaseMap, CircleMap, StraightMap
 from ppo_driving.core.state import VehicleState
 
@@ -14,6 +16,9 @@ class PygameRenderer:
         road_map: BaseMap,
         window_size: tuple[int, int] = (900, 900),
         fps: int = 30,
+        show_observation: bool = False,
+        obs_actor: int | None = None,
+        ray_config: RayObservationConfig | None = None,
     ) -> None:
         pygame.init()
         self.road_map = road_map
@@ -23,6 +28,9 @@ class PygameRenderer:
         pygame.display.set_caption("PPO Driving Simulator")
         self.clock = pygame.time.Clock()
         self.closed = False
+        self.show_observation = show_observation
+        self.obs_actor = obs_actor
+        self.ray_config = ray_config
 
         self.center, self.scale = self._infer_view()
         self.font = pygame.font.SysFont("Arial", 14)
@@ -114,7 +122,9 @@ class PygameRenderer:
             2,
         )
 
-    def render(self, state: VehicleState, info_text: str | None = None) -> bool:
+    def render(
+        self, state: VehicleState, info_text: str | None = None, obs: torch.Tensor | None = None
+    ) -> bool:
         if self.closed:
             return False
         for event in pygame.event.get():
@@ -142,6 +152,9 @@ class PygameRenderer:
                 color=(0, 180, 255),
             )
 
+        if self.show_observation and obs is not None:
+            self._draw_observation(state, obs)
+
         if info_text:
             text_surface = self.font.render(info_text, True, (230, 230, 230))
             self.screen.blit(text_surface, (10, 10))
@@ -149,3 +162,60 @@ class PygameRenderer:
         pygame.display.flip()
         self.clock.tick(self.fps)
         return True
+
+    def _draw_observation(self, state: VehicleState, obs: torch.Tensor) -> None:
+        if self.obs_actor is None:
+            return
+        if self.ray_config is None:
+            return
+        if obs.ndim != 3:
+            return
+
+        actor = self.obs_actor
+        pos = state.pos[0, actor].detach().cpu()
+        heading = float(state.heading[0, actor].detach().cpu())
+        if not bool(state.active[0, actor].detach().cpu()):
+            return
+
+        num_rays = self.ray_config.num_rays
+        if obs.shape[-1] < num_rays * 2:
+            return
+
+        distances = obs[0, actor].detach().cpu()
+        vehicle_hits = distances[:num_rays]
+        boundary_hits = distances[num_rays : num_rays * 2]
+
+        if self.ray_config.normalize:
+            vehicle_hits = vehicle_hits * self.ray_config.max_range
+            boundary_hits = boundary_hits * self.ray_config.max_range
+
+        angles = torch.linspace(-self.ray_config.fov / 2.0, self.ray_config.fov / 2.0, num_rays)
+
+        origin = self.world_to_screen(float(pos[0]), float(pos[1]))
+        for i in range(num_rays):
+            angle = heading + float(angles[i])
+            dx = math.cos(angle)
+            dy = math.sin(angle)
+
+            v_dist = float(vehicle_hits[i])
+            b_dist = float(boundary_hits[i])
+
+            vx = float(pos[0]) + dx * v_dist
+            vy = float(pos[1]) + dy * v_dist
+            bx = float(pos[0]) + dx * b_dist
+            by = float(pos[1]) + dy * b_dist
+
+            pygame.draw.line(
+                self.screen,
+                (200, 200, 200),
+                origin,
+                self.world_to_screen(bx, by),
+                1,
+            )
+            pygame.draw.line(
+                self.screen,
+                (255, 80, 80),
+                origin,
+                self.world_to_screen(vx, vy),
+                2,
+            )
