@@ -200,22 +200,25 @@ class PygameRenderer:
             v_dist = float(vehicle_hits[i])
             b_dist = float(boundary_hits[i])
 
-            vx = float(pos[0]) + dx * v_dist
-            vy = float(pos[1]) + dy * v_dist
-            bx = float(pos[0]) + dx * b_dist
-            by = float(pos[1]) + dy * b_dist
+            hit_dist = min(v_dist, b_dist)
+            hx = float(pos[0]) + dx * hit_dist
+            hy = float(pos[1]) + dy * hit_dist
 
             pygame.draw.line(
                 self.screen,
                 (200, 200, 200),
                 origin,
-                self.world_to_screen(bx, by),
+                self.world_to_screen(hx, hy),
                 1,
             )
-            pygame.draw.line(
-                self.screen,
-                (255, 80, 80),
-                origin,
-                self.world_to_screen(vx, vy),
-                2,
-            )
+
+            if v_dist < b_dist:
+                vx = float(pos[0]) + dx * v_dist
+                vy = float(pos[1]) + dy * v_dist
+                pygame.draw.line(
+                    self.screen,
+                    (255, 80, 80),
+                    origin,
+                    self.world_to_screen(vx, vy),
+                    2,
+                )
