@@ -40,6 +40,6 @@ maps:
   roundabout:
     radius: 20.0
     lane_width: 5.0
-    arm_length: 60.0
+    arm_length: 50.0
     arm_width: 5.0
     clockwise: false
