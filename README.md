@@ -9,9 +9,10 @@ This project implements a microscopic driving simulator, with a kinematic bicycl
 - Batched simulation across multiple traffic situations and vehicles
 - Observation vector aligned with Table 3.1 (22 features, with defaults)
 - Ray-based perception option (distances to vehicles + lane boundaries)
-- Simple maps (straight road, circle track)
+- Simple maps (straight, circle, oval, roundabout)
 - Pluggable policy module (default: constant-speed lane following)
-- Configurable reward function
+- Configurable reward function (baseline, Sackmann single-agent, cooperative multi-agent)
+- Preference-conditioned observations and rewards (optional)
 - Optional pygame visualization
 - CLI with interactive mode for debugging
 - Multi-agent RL environment wrapper (`MultiAgentEnv`)
@@ -45,11 +46,23 @@ Or use the script entrypoint:
 ppo-driving --map straight --steps 200 --vehicles 12 --render
 ```
 
+Use the central config file (defaults to `config.yaml` if present):
+
+```bash
+ppo-driving --config config.yaml --map oval --render
+```
+
 ## PPO Training (Multi-Agent)
 All agents share a single policy and their experiences are aggregated in a central buffer.
 
 ```bash
 ppo-driving-train --map straight --batch 4 --vehicles 12 --updates 200
+```
+
+Train with the Sackmann multi-agent reward + preferences:
+
+```bash
+ppo-driving-train --map roundabout --reward-mode sackmann_multi --config config.yaml
 ```
 
 Ray observations for training:
@@ -95,6 +108,8 @@ Helpful flags:
 - `--obs-type ray` uses ray-based observations (see `--num-rays`, `--ray-fov`, `--ray-range`)
 - `--render-obs --obs-actor 0` overlays ray observations for a single actor
 - `--render-obs --obs-actor 0` overlays ray observations for a single selected vehicle (requires `--obs-type ray`)
+- `--reward-mode sackmann_single|sackmann_multi` selects the Chapter 5 reward variants
+- `--config` loads central settings (maps, preferences, reward defaults)
 
 ## Notes
 The simulator is written to be easy to extend. Replace:

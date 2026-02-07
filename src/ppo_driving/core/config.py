@@ -51,6 +51,7 @@ class ObservationConfig:
     standardize: bool = False
     means: Sequence[float] | None = None
     stds: Sequence[float] | None = None
+    include_preferences: bool = False
 
 
 @dataclass
@@ -74,6 +75,65 @@ class RewardConfig:
     acc_weight: float = 1.0 / (9.0 * math.log(10.0))
     vel_epsilon: float = 0.1
     offtrack_penalty: float = -100.0
+    collision_base_penalty: float = -20.0
+    collision_vel_weight: float = 2.0
+    time_gap_penalty: float = -10.0
+    distance_penalty: float = -10.0
+    row_penalty: float = -10.0
+    time_gap_min: float = 1.0
+    distance_min: float = 2.0
+    merge_culpability_distance: float = 5.0
+
+
+@dataclass
+class PreferenceConfig:
+    enabled: bool = False
+    mode: str = "fixed"  # fixed|random
+    time_gap_min: float = 1.0
+    distance_min: float = 2.0
+    lat_acc_opt: float = 1.5
+    time_gap_range: Sequence[float] = (0.5, 2.0)
+    distance_range: Sequence[float] = (1.0, 6.0)
+    lat_acc_range: Sequence[float] = (1.5, 4.0)
+    include_in_obs: bool = False
+
+
+@dataclass
+class StraightMapConfig:
+    length: float = 200.0
+    lane_width: float = 7.0
+
+
+@dataclass
+class CircleMapConfig:
+    radius: float = 25.0
+    lane_width: float = 7.0
+    clockwise: bool = False
+
+
+@dataclass
+class OvalMapConfig:
+    straight_length: float = 150.0
+    radius: float = 15.0
+    lane_width: float = 5.0
+    clockwise: bool = False
+
+
+@dataclass
+class RoundaboutMapConfig:
+    radius: float = 20.0
+    lane_width: float = 5.0
+    arm_length: float = 60.0
+    arm_width: float | None = None
+    clockwise: bool = False
+
+
+@dataclass
+class MapConfig:
+    straight: StraightMapConfig = field(default_factory=StraightMapConfig)
+    circle: CircleMapConfig = field(default_factory=CircleMapConfig)
+    oval: OvalMapConfig = field(default_factory=OvalMapConfig)
+    roundabout: RoundaboutMapConfig = field(default_factory=RoundaboutMapConfig)
 
 
 @dataclass
@@ -89,3 +149,5 @@ class SimulationConfig:
     observation: ObservationConfig = field(default_factory=ObservationConfig)
     ray_observation: RayObservationConfig = field(default_factory=RayObservationConfig)
     reward: RewardConfig = field(default_factory=RewardConfig)
+    preferences: PreferenceConfig = field(default_factory=PreferenceConfig)
+    maps: MapConfig = field(default_factory=MapConfig)

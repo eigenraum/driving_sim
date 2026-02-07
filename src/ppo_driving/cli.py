@@ -6,18 +6,38 @@ import sys
 import torch
 
 from ppo_driving.core.config import SimulationConfig
-from ppo_driving.core.maps import BaseMap, CircleMap, StraightMap
+from ppo_driving.core.config_loader import apply_config, load_yaml_config
+from ppo_driving.core.maps import BaseMap, CircleMap, OvalMap, RoundaboutMap, StraightMap
 from ppo_driving.core.policy import ConstantSpeedPolicy
 from ppo_driving.core.rewards import RewardFunction
 from ppo_driving.core.simulator import Simulator
 from ppo_driving.viz.pygame_viz import PygameRenderer
 
 
-def build_map(name: str) -> BaseMap:
+def build_map(name: str, config: SimulationConfig) -> BaseMap:
     if name == "straight":
-        return StraightMap(length=200.0, lane_width=7.0)
+        cfg = config.maps.straight
+        return StraightMap(length=cfg.length, lane_width=cfg.lane_width)
     if name == "circle":
-        return CircleMap(radius=25.0, lane_width=7.0, clockwise=False)
+        cfg = config.maps.circle
+        return CircleMap(radius=cfg.radius, lane_width=cfg.lane_width, clockwise=cfg.clockwise)
+    if name == "oval":
+        cfg = config.maps.oval
+        return OvalMap(
+            straight_length=cfg.straight_length,
+            radius=cfg.radius,
+            lane_width=cfg.lane_width,
+            clockwise=cfg.clockwise,
+        )
+    if name == "roundabout":
+        cfg = config.maps.roundabout
+        return RoundaboutMap(
+            radius=cfg.radius,
+            lane_width=cfg.lane_width,
+            arm_length=cfg.arm_length,
+            arm_width=cfg.arm_width,
+            clockwise=cfg.clockwise,
+        )
     raise ValueError(f"Unknown map: {name}")
 
 
@@ -85,7 +105,9 @@ def interactive_loop(sim: Simulator, state, renderer: PygameRenderer | None, deb
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="PPO Driving Simulator")
-    parser.add_argument("--map", default="straight", choices=["straight", "circle"])
+    parser.add_argument(
+        "--map", default="straight", choices=["straight", "circle", "oval", "roundabout"]
+    )
     parser.add_argument("--obs-type", default="feature", choices=["feature", "ray"])
     parser.add_argument("--num-rays", type=int, default=9)
     parser.add_argument("--ray-fov", type=float, default=3.14159)
@@ -98,34 +120,52 @@ def main() -> None:
     parser.add_argument("--dt", type=float, default=0.2)
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--config", default="config.yaml")
     parser.add_argument("--render", action="store_true")
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument("--target-speed", type=float, default=8.0)
     parser.add_argument(
         "--reward-mode",
         default="baseline",
-        choices=["baseline", "sackmann_single"],
+        choices=["baseline", "sackmann_single", "sackmann_multi"],
     )
     parser.add_argument("--debug", action="store_true")
     parser.add_argument("--interactive", action="store_true")
 
+    defaults = {action.dest: action.default for action in parser._actions}
     args = parser.parse_args()
 
-    config = SimulationConfig(
-        dt=args.dt,
-        batch_size=args.batch,
-        num_vehicles=args.vehicles,
-        device=args.device,
-        seed=args.seed,
-    )
-    config.observation_type = args.obs_type
-    config.ray_observation.num_rays = args.num_rays
-    config.ray_observation.fov = args.ray_fov
-    config.ray_observation.max_range = args.ray_range
-    config.reward.target_speed = args.target_speed
-    config.reward.mode = args.reward_mode
+    config = SimulationConfig()
+    if args.config:
+        apply_config(config, load_yaml_config(args.config))
+    if config.preferences.enabled:
+        config.observation.include_preferences = config.preferences.include_in_obs
 
-    road_map = build_map(args.map)
+    if args.dt != defaults["dt"]:
+        config.dt = args.dt
+    if args.batch != defaults["batch"]:
+        config.batch_size = args.batch
+    if args.vehicles != defaults["vehicles"]:
+        config.num_vehicles = args.vehicles
+    if args.device != defaults["device"]:
+        config.device = args.device
+    if args.seed != defaults["seed"]:
+        config.seed = args.seed
+    if args.obs_type != defaults["obs_type"]:
+        config.observation_type = args.obs_type
+    if args.num_rays != defaults["num_rays"]:
+        config.ray_observation.num_rays = args.num_rays
+    if args.ray_fov != defaults["ray_fov"]:
+        config.ray_observation.fov = args.ray_fov
+    if args.ray_range != defaults["ray_range"]:
+        config.ray_observation.max_range = args.ray_range
+
+    if args.target_speed != defaults["target_speed"]:
+        config.reward.target_speed = args.target_speed
+    if args.reward_mode != defaults["reward_mode"]:
+        config.reward.mode = args.reward_mode
+
+    road_map = build_map(args.map, config)
     policy = ConstantSpeedPolicy(road_map, target_speed=args.target_speed)
     reward_fn = RewardFunction(config.reward, road_map, config.geometry)
 

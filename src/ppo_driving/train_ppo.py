@@ -7,24 +7,46 @@ from pathlib import Path
 import torch
 
 from ppo_driving.core.config import SimulationConfig
+from ppo_driving.core.config_loader import apply_config, load_yaml_config
 from ppo_driving.core.env import MultiAgentEnv
-from ppo_driving.core.maps import BaseMap, CircleMap, StraightMap
+from ppo_driving.core.maps import BaseMap, CircleMap, OvalMap, RoundaboutMap, StraightMap
 from ppo_driving.rl.ppo import ActorCritic, PPOConfig
 from ppo_driving.rl.tracking import ExperimentLogger, config_to_dict
 from ppo_driving.rl.trainer import PPOTrainer
 
 
-def build_map(name: str) -> BaseMap:
+def build_map(name: str, config: SimulationConfig) -> BaseMap:
     if name == "straight":
-        return StraightMap(length=200.0, lane_width=7.0)
+        cfg = config.maps.straight
+        return StraightMap(length=cfg.length, lane_width=cfg.lane_width)
     if name == "circle":
-        return CircleMap(radius=25.0, lane_width=7.0, clockwise=False)
+        cfg = config.maps.circle
+        return CircleMap(radius=cfg.radius, lane_width=cfg.lane_width, clockwise=cfg.clockwise)
+    if name == "oval":
+        cfg = config.maps.oval
+        return OvalMap(
+            straight_length=cfg.straight_length,
+            radius=cfg.radius,
+            lane_width=cfg.lane_width,
+            clockwise=cfg.clockwise,
+        )
+    if name == "roundabout":
+        cfg = config.maps.roundabout
+        return RoundaboutMap(
+            radius=cfg.radius,
+            lane_width=cfg.lane_width,
+            arm_length=cfg.arm_length,
+            arm_width=cfg.arm_width,
+            clockwise=cfg.clockwise,
+        )
     raise ValueError(f"Unknown map: {name}")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="PPO Trainer (multi-agent shared policy)")
-    parser.add_argument("--map", default="straight", choices=["straight", "circle"])
+    parser.add_argument(
+        "--map", default="straight", choices=["straight", "circle", "oval", "roundabout"]
+    )
     parser.add_argument("--obs-type", default="feature", choices=["feature", "ray"])
     parser.add_argument("--num-rays", type=int, default=9)
     parser.add_argument("--ray-fov", type=float, default=3.14159)
@@ -34,10 +56,11 @@ def main() -> None:
     parser.add_argument("--dt", type=float, default=0.2)
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--config", default="config.yaml")
     parser.add_argument(
         "--reward-mode",
         default="sackmann_single",
-        choices=["baseline", "sackmann_single"],
+        choices=["baseline", "sackmann_single", "sackmann_multi"],
     )
 
     parser.add_argument("--rollout-steps", type=int, default=128)
@@ -59,22 +82,37 @@ def main() -> None:
     parser.add_argument("--save-every", type=int, default=0)
     parser.add_argument("--no-save", action="store_true")
 
+    defaults = {action.dest: action.default for action in parser._actions}
     args = parser.parse_args()
 
-    sim_cfg = SimulationConfig(
-        dt=args.dt,
-        batch_size=args.batch,
-        num_vehicles=args.vehicles,
-        device=args.device,
-        seed=args.seed,
-    )
-    sim_cfg.observation_type = args.obs_type
-    sim_cfg.ray_observation.num_rays = args.num_rays
-    sim_cfg.ray_observation.fov = args.ray_fov
-    sim_cfg.ray_observation.max_range = args.ray_range
-    sim_cfg.reward.mode = args.reward_mode
+    sim_cfg = SimulationConfig()
+    if args.config:
+        apply_config(sim_cfg, load_yaml_config(args.config))
+    if sim_cfg.preferences.enabled:
+        sim_cfg.observation.include_preferences = sim_cfg.preferences.include_in_obs
 
-    road_map = build_map(args.map)
+    if args.dt != defaults["dt"]:
+        sim_cfg.dt = args.dt
+    if args.batch != defaults["batch"]:
+        sim_cfg.batch_size = args.batch
+    if args.vehicles != defaults["vehicles"]:
+        sim_cfg.num_vehicles = args.vehicles
+    if args.device != defaults["device"]:
+        sim_cfg.device = args.device
+    if args.seed != defaults["seed"]:
+        sim_cfg.seed = args.seed
+    if args.obs_type != defaults["obs_type"]:
+        sim_cfg.observation_type = args.obs_type
+    if args.num_rays != defaults["num_rays"]:
+        sim_cfg.ray_observation.num_rays = args.num_rays
+    if args.ray_fov != defaults["ray_fov"]:
+        sim_cfg.ray_observation.fov = args.ray_fov
+    if args.ray_range != defaults["ray_range"]:
+        sim_cfg.ray_observation.max_range = args.ray_range
+    if args.reward_mode != defaults["reward_mode"]:
+        sim_cfg.reward.mode = args.reward_mode
+
+    road_map = build_map(args.map, sim_cfg)
     env = MultiAgentEnv(sim_cfg, road_map)
 
     state, obs = env.reset()

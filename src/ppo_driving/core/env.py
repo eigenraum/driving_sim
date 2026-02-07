@@ -98,6 +98,14 @@ class MultiAgentEnv:
         state.width = torch.where(mask, new_state.width, state.width)
         state.active = torch.where(mask, new_state.active, state.active)
         state.s = None
+        if state.pref_time_gap is not None and new_state.pref_time_gap is not None:
+            state.pref_time_gap = torch.where(mask, new_state.pref_time_gap, state.pref_time_gap)
+        if state.pref_distance is not None and new_state.pref_distance is not None:
+            state.pref_distance = torch.where(mask, new_state.pref_distance, state.pref_distance)
+        if state.pref_acc_weight is not None and new_state.pref_acc_weight is not None:
+            state.pref_acc_weight = torch.where(
+                mask, new_state.pref_acc_weight, state.pref_acc_weight
+            )
         return state
 
     def _done_mask(self, state: VehicleState, info: dict[str, torch.Tensor]) -> torch.Tensor:

@@ -31,20 +31,28 @@ class FeatureObservationModel(ObservationModelBase):
 
         s = self.road_map.s_coordinate(state.pos)
         state.s = s
+        segment_id = self.road_map.segment_id(state.pos)
 
         lookahead = torch.tensor(self.config.lookahead_distances, device=device).view(1, 1, -1)
         s_look = s.unsqueeze(-1) + lookahead
         track_len = self.road_map.length()
         if self.road_map.wrap:
-            s_look = torch.remainder(s_look, track_len)
+            wrap_mask = self.road_map.wrap_mask(segment_id).unsqueeze(-1)
+            s_look = torch.where(wrap_mask, torch.remainder(s_look, track_len), s_look)
 
-        lane_heading = self.road_map.lane_heading_at_s(s_look)
+        segment_look = segment_id.unsqueeze(-1).expand_as(s_look)
+        lane_heading = self.road_map.lane_heading_at_s(s_look, segment_look)
         phi = wrap_angle(state.heading.unsqueeze(-1) - lane_heading)
-        curvature = self.road_map.curvature_at_s(s_look)
+        curvature = self.road_map.curvature_at_s(s_look, segment_look)
 
         # Preceding vehicle
+        wrap_mask = self.road_map.wrap_mask(segment_id)
         idx, dist = compute_preceding(
-            s, active, track_length=track_len if self.road_map.wrap else None
+            s,
+            active,
+            track_length=track_len if self.road_map.wrap else None,
+            segment_id=segment_id,
+            wrap_mask=wrap_mask,
         )
         idx = idx.to(torch.long)
         v_pre = torch.gather(state.speed, 1, idx)
@@ -101,6 +109,8 @@ class FeatureObservationModel(ObservationModelBase):
             v_nonpr,
             d_nonpr,
         ]
+        if self.config.include_preferences and state.pref_time_gap is not None:
+            features.extend([state.pref_time_gap, state.pref_distance, state.pref_acc_weight])
         obs = torch.stack(features, dim=-1)
 
         # Mask inactive vehicles

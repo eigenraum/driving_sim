@@ -1,0 +1,26 @@
+from __future__ import annotations
+
+import torch
+from ppo_driving.core.maps import RoundaboutMap
+
+
+def test_roundabout_segment_id() -> None:
+    road_map = RoundaboutMap(radius=10.0, lane_width=4.0, arm_length=20.0)
+    pos = torch.tensor(
+        [
+            [
+                [20.0, 0.0],
+                [0.0, 20.0],
+                [-20.0, 0.0],
+                [0.0, -20.0],
+                [10.0, 0.0],
+            ]
+        ]
+    )
+    segments = road_map.segment_id(pos)
+    expected = torch.tensor([[1, 2, 3, 4, 0]])
+    torch.testing.assert_close(segments, expected)
+
+    wrap_mask = road_map.wrap_mask(segments)
+    assert wrap_mask[0, -1].item() is True
+    assert wrap_mask[0, 0].item() is False

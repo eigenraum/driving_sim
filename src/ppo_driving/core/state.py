@@ -14,6 +14,9 @@ class VehicleState:
     width: torch.Tensor  # [B, N]
     active: torch.Tensor  # [B, N] boolean mask
     s: torch.Tensor | None = None  # longitudinal coord for rewards/relations
+    pref_time_gap: torch.Tensor | None = None
+    pref_distance: torch.Tensor | None = None
+    pref_acc_weight: torch.Tensor | None = None
 
     def clone(self) -> VehicleState:
         return VehicleState(
@@ -24,6 +27,9 @@ class VehicleState:
             width=self.width.clone(),
             active=self.active.clone(),
             s=None if self.s is None else self.s.clone(),
+            pref_time_gap=None if self.pref_time_gap is None else self.pref_time_gap.clone(),
+            pref_distance=None if self.pref_distance is None else self.pref_distance.clone(),
+            pref_acc_weight=None if self.pref_acc_weight is None else self.pref_acc_weight.clone(),
         )
 
 

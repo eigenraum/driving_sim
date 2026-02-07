@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import math
+from typing import TYPE_CHECKING
 
 import torch
 
-from .utils import unit_vector
+from .utils import unit_vector, wrap_angle
+
+if TYPE_CHECKING:
+    from .state import VehicleState
 
 
 class BaseMap:
@@ -30,10 +34,14 @@ class BaseMap:
         direction = self.lane_direction(pos)
         return torch.atan2(direction[..., 1], direction[..., 0])
 
-    def lane_heading_at_s(self, s: torch.Tensor) -> torch.Tensor:
+    def lane_heading_at_s(
+        self, s: torch.Tensor, segment_id: torch.Tensor | None = None
+    ) -> torch.Tensor:
         raise NotImplementedError
 
-    def curvature_at_s(self, s: torch.Tensor) -> torch.Tensor:
+    def curvature_at_s(
+        self, s: torch.Tensor, segment_id: torch.Tensor | None = None
+    ) -> torch.Tensor:
         raise NotImplementedError
 
     def s_coordinate(self, pos: torch.Tensor) -> torch.Tensor:
@@ -41,6 +49,24 @@ class BaseMap:
 
     def distance_to_boundaries(self, pos: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         raise NotImplementedError
+
+    def segment_id(self, pos: torch.Tensor) -> torch.Tensor:
+        return torch.zeros(pos.shape[:-1], device=pos.device, dtype=torch.long)
+
+    def wrap_mask(self, segment_id: torch.Tensor) -> torch.Tensor:
+        return torch.full_like(segment_id, self.wrap, dtype=torch.bool)
+
+    def closest_conflicting(
+        self, state: VehicleState
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        device = state.pos.device
+        shape = state.pos.shape[:2]
+        inf = torch.full(shape, float("inf"), device=device)
+        mask = torch.zeros(shape, device=device, dtype=torch.bool)
+        return inf, inf, mask
+
+    def merge_s(self, segment_id: torch.Tensor) -> torch.Tensor:
+        return torch.zeros_like(segment_id, dtype=torch.float)
 
     def length(self) -> float:
         raise NotImplementedError
@@ -81,10 +107,14 @@ class StraightMap(BaseMap):
         direction[..., 0] = 1.0
         return direction
 
-    def lane_heading_at_s(self, s: torch.Tensor) -> torch.Tensor:
+    def lane_heading_at_s(
+        self, s: torch.Tensor, segment_id: torch.Tensor | None = None
+    ) -> torch.Tensor:
         return torch.zeros_like(s)
 
-    def curvature_at_s(self, s: torch.Tensor) -> torch.Tensor:
+    def curvature_at_s(
+        self, s: torch.Tensor, segment_id: torch.Tensor | None = None
+    ) -> torch.Tensor:
         return torch.zeros_like(s)
 
     def s_coordinate(self, pos: torch.Tensor) -> torch.Tensor:
@@ -151,12 +181,16 @@ class CircleMap(BaseMap):
             direction = torch.stack([-torch.sin(angle), torch.cos(angle)], dim=-1)
         return unit_vector(direction)
 
-    def lane_heading_at_s(self, s: torch.Tensor) -> torch.Tensor:
+    def lane_heading_at_s(
+        self, s: torch.Tensor, segment_id: torch.Tensor | None = None
+    ) -> torch.Tensor:
         angle = s / self.radius
         heading = angle - (math.pi / 2.0) if self.clockwise else angle + (math.pi / 2.0)
         return heading
 
-    def curvature_at_s(self, s: torch.Tensor) -> torch.Tensor:
+    def curvature_at_s(
+        self, s: torch.Tensor, segment_id: torch.Tensor | None = None
+    ) -> torch.Tensor:
         curvature = torch.ones_like(s) / self.radius
         if self.clockwise:
             curvature = -curvature
@@ -179,3 +213,426 @@ class CircleMap(BaseMap):
 
     def length(self) -> float:
         return self._length
+
+
+class OvalMap(BaseMap):
+    name = "oval"
+    wrap = True
+
+    def __init__(
+        self,
+        straight_length: float = 150.0,
+        radius: float = 15.0,
+        lane_width: float = 5.0,
+        clockwise: bool = False,
+    ) -> None:
+        super().__init__(lane_width=lane_width)
+        self.straight_length = straight_length
+        self.radius = radius
+        self.clockwise = clockwise
+        self._length = 2.0 * straight_length + 2.0 * math.pi * radius
+
+    def sample_positions(
+        self,
+        batch_size: int,
+        num_vehicles: int,
+        device: torch.device,
+        generator: torch.Generator | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        s = (
+            torch.rand((batch_size, num_vehicles), device=device, generator=generator)
+            * self._length
+        )
+        heading, center, _ = self._centerline_from_s(s)
+        lateral = torch.rand((batch_size, num_vehicles), device=device, generator=generator) * (
+            self.lane_width * 0.8
+        ) - (self.lane_width * 0.4)
+        normal = torch.stack([-torch.sin(heading), torch.cos(heading)], dim=-1)
+        pos = center + normal * lateral.unsqueeze(-1)
+        heading = (
+            heading
+            + torch.randn((batch_size, num_vehicles), device=device, generator=generator) * 0.05
+        )
+        return pos, heading
+
+    def lane_direction(self, pos: torch.Tensor) -> torch.Tensor:
+        heading, _, _ = self._centerline_from_pos(pos)
+        return unit_vector(torch.stack([torch.cos(heading), torch.sin(heading)], dim=-1))
+
+    def lane_heading_at_s(
+        self, s: torch.Tensor, segment_id: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        heading, _, _ = self._centerline_from_s(s)
+        return heading
+
+    def curvature_at_s(
+        self, s: torch.Tensor, segment_id: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        _, _, curvature = self._centerline_from_s(s)
+        return curvature
+
+    def s_coordinate(self, pos: torch.Tensor) -> torch.Tensor:
+        _, _, s = self._centerline_from_pos(pos)
+        return s
+
+    def distance_to_boundaries(self, pos: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        heading, center, _ = self._centerline_from_pos(pos)
+        lane_dir = torch.stack([torch.cos(heading), torch.sin(heading)], dim=-1)
+        offset_vec = pos - center
+        offset = lane_dir[..., 0] * offset_vec[..., 1] - lane_dir[..., 1] * offset_vec[..., 0]
+        half = self.lane_width / 2.0
+        dl = half - offset
+        dr = half + offset
+        return dl, dr
+
+    def length(self) -> float:
+        return self._length
+
+    def _centerline_from_s(
+        self, s: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        s_wrapped = torch.remainder(s, self._length)
+        straight_len = self.straight_length
+        r = self.radius
+        s1 = straight_len
+        s2 = straight_len + math.pi * r
+        s3 = straight_len + math.pi * r + straight_len
+
+        heading = torch.zeros_like(s_wrapped)
+        curvature = torch.zeros_like(s_wrapped)
+        x = torch.zeros_like(s_wrapped)
+        y = torch.zeros_like(s_wrapped)
+
+        mask_bottom = s_wrapped < s1
+        x = torch.where(mask_bottom, s_wrapped, x)
+        y = torch.where(mask_bottom, torch.full_like(y, -r), y)
+        heading = torch.where(mask_bottom, torch.zeros_like(heading), heading)
+
+        mask_right = (s_wrapped >= s1) & (s_wrapped < s2)
+        angle_right = (s_wrapped - s1) / r - math.pi / 2.0
+        x = torch.where(mask_right, straight_len + r * torch.cos(angle_right), x)
+        y = torch.where(mask_right, r * torch.sin(angle_right), y)
+        heading = torch.where(mask_right, angle_right + math.pi / 2.0, heading)
+        curvature = torch.where(mask_right, torch.full_like(curvature, 1.0 / r), curvature)
+
+        mask_top = (s_wrapped >= s2) & (s_wrapped < s3)
+        x_top = straight_len - (s_wrapped - s2)
+        x = torch.where(mask_top, x_top, x)
+        y = torch.where(mask_top, torch.full_like(y, r), y)
+        heading = torch.where(mask_top, torch.full_like(heading, math.pi), heading)
+
+        mask_left = s_wrapped >= s3
+        angle_left = (s_wrapped - s3) / r + math.pi / 2.0
+        x = torch.where(mask_left, r * torch.cos(angle_left), x)
+        y = torch.where(mask_left, r * torch.sin(angle_left), y)
+        heading = torch.where(mask_left, angle_left + math.pi / 2.0, heading)
+        curvature = torch.where(mask_left, torch.full_like(curvature, 1.0 / r), curvature)
+
+        if self.clockwise:
+            heading = wrap_angle(heading + math.pi)
+            curvature = -curvature
+
+        center = torch.stack([x, y], dim=-1)
+        return heading, center, curvature
+
+    def _centerline_from_pos(
+        self, pos: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        x = pos[..., 0]
+        y = pos[..., 1]
+        straight_len = self.straight_length
+        r = self.radius
+
+        x_bottom = torch.clamp(x, 0.0, straight_len)
+        y_bottom = torch.full_like(x_bottom, -r)
+        dist_bottom = torch.sqrt((x - x_bottom) ** 2 + (y - y_bottom) ** 2)
+        s_bottom = x_bottom
+        heading_bottom = torch.zeros_like(x_bottom)
+
+        dx_right = x - straight_len
+        dy_right = y
+        angle_right = torch.atan2(dy_right, dx_right)
+        angle_right = torch.clamp(angle_right, -math.pi / 2.0, math.pi / 2.0)
+        x_right = straight_len + r * torch.cos(angle_right)
+        y_right = r * torch.sin(angle_right)
+        dist_right = torch.abs(torch.sqrt(dx_right**2 + dy_right**2) - r)
+        s_right = straight_len + (angle_right + math.pi / 2.0) * r
+        heading_right = angle_right + math.pi / 2.0
+
+        x_top = torch.clamp(x, 0.0, straight_len)
+        y_top = torch.full_like(x_top, r)
+        dist_top = torch.sqrt((x - x_top) ** 2 + (y - y_top) ** 2)
+        s_top = straight_len + math.pi * r + (straight_len - x_top)
+        heading_top = torch.full_like(x_top, math.pi)
+
+        dx_left = x
+        dy_left = y
+        angle_left = torch.remainder(torch.atan2(dy_left, dx_left), 2.0 * math.pi)
+        angle_left = torch.clamp(angle_left, math.pi / 2.0, 3.0 * math.pi / 2.0)
+        x_left = r * torch.cos(angle_left)
+        y_left = r * torch.sin(angle_left)
+        dist_left = torch.abs(torch.sqrt(dx_left**2 + dy_left**2) - r)
+        s_left = straight_len + math.pi * r + straight_len + (angle_left - math.pi / 2.0) * r
+        heading_left = angle_left + math.pi / 2.0
+
+        dist_stack = torch.stack([dist_bottom, dist_right, dist_top, dist_left], dim=-1)
+        idx = torch.argmin(dist_stack, dim=-1)
+
+        s_stack = torch.stack([s_bottom, s_right, s_top, s_left], dim=-1)
+        heading_stack = torch.stack(
+            [heading_bottom, heading_right, heading_top, heading_left], dim=-1
+        )
+        x_stack = torch.stack([x_bottom, x_right, x_top, x_left], dim=-1)
+        y_stack = torch.stack([y_bottom, y_right, y_top, y_left], dim=-1)
+
+        gather = idx.unsqueeze(-1)
+        s_sel = torch.gather(s_stack, -1, gather).squeeze(-1)
+        heading_sel = torch.gather(heading_stack, -1, gather).squeeze(-1)
+        x_sel = torch.gather(x_stack, -1, gather).squeeze(-1)
+        y_sel = torch.gather(y_stack, -1, gather).squeeze(-1)
+
+        if self.clockwise:
+            s_sel = torch.remainder(self._length - s_sel, self._length)
+            heading_sel = wrap_angle(heading_sel + math.pi)
+
+        center = torch.stack([x_sel, y_sel], dim=-1)
+        return heading_sel, center, s_sel
+
+
+class RoundaboutMap(BaseMap):
+    name = "roundabout"
+    wrap = True
+
+    def __init__(
+        self,
+        radius: float = 20.0,
+        lane_width: float = 5.0,
+        arm_length: float = 60.0,
+        arm_width: float | None = None,
+        clockwise: bool = False,
+    ) -> None:
+        super().__init__(lane_width=lane_width)
+        self.radius = radius
+        self.arm_length = arm_length
+        self.arm_width = arm_width or lane_width
+        self.clockwise = clockwise
+        self._length = 2.0 * math.pi * radius
+
+        self._merge_angles = torch.tensor([0.0, math.pi / 2.0, math.pi, 3.0 * math.pi / 2.0])
+
+    def sample_positions(
+        self,
+        batch_size: int,
+        num_vehicles: int,
+        device: torch.device,
+        generator: torch.Generator | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        arm_id = torch.randint(0, 4, (batch_size, num_vehicles), device=device, generator=generator)
+        max_slot = max(int((self.arm_length - 7.0) // 16.0), 0)
+        slot = torch.randint(
+            0, max_slot + 1, (batch_size, num_vehicles), device=device, generator=generator
+        )
+        offset = torch.rand((batch_size, num_vehicles), device=device, generator=generator) * 7.0
+        dist = torch.clamp(slot.float() * 16.0 + offset, 0.0, self.arm_length)
+
+        pos = torch.zeros((batch_size, num_vehicles, 2), device=device)
+        heading = torch.zeros((batch_size, num_vehicles), device=device)
+
+        east = arm_id == 0
+        west = arm_id == 1
+        north = arm_id == 2
+        south = arm_id == 3
+
+        pos[..., 0] = torch.where(east, self.radius + dist, pos[..., 0])
+        pos[..., 1] = torch.where(east, torch.zeros_like(dist), pos[..., 1])
+        heading = torch.where(east, torch.full_like(heading, math.pi), heading)
+
+        pos[..., 0] = torch.where(west, -self.radius - dist, pos[..., 0])
+        pos[..., 1] = torch.where(west, torch.zeros_like(dist), pos[..., 1])
+        heading = torch.where(west, torch.zeros_like(heading), heading)
+
+        pos[..., 0] = torch.where(north, torch.zeros_like(dist), pos[..., 0])
+        pos[..., 1] = torch.where(north, self.radius + dist, pos[..., 1])
+        heading = torch.where(north, torch.full_like(heading, -math.pi / 2.0), heading)
+
+        pos[..., 0] = torch.where(south, torch.zeros_like(dist), pos[..., 0])
+        pos[..., 1] = torch.where(south, -self.radius - dist, pos[..., 1])
+        heading = torch.where(south, torch.full_like(heading, math.pi / 2.0), heading)
+
+        lateral = torch.rand((batch_size, num_vehicles), device=device, generator=generator) * (
+            self.arm_width * 0.8
+        ) - (self.arm_width * 0.4)
+        normal = torch.stack([-torch.sin(heading), torch.cos(heading)], dim=-1)
+        pos = pos + normal * lateral.unsqueeze(-1)
+        heading = (
+            heading
+            + torch.randn((batch_size, num_vehicles), device=device, generator=generator) * 0.05
+        )
+
+        return pos, heading
+
+    def lane_direction(self, pos: torch.Tensor) -> torch.Tensor:
+        heading, _, _ = self._centerline_from_pos(pos)
+        return unit_vector(torch.stack([torch.cos(heading), torch.sin(heading)], dim=-1))
+
+    def lane_heading_at_s(
+        self, s: torch.Tensor, segment_id: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        if segment_id is None:
+            segment_id = torch.zeros_like(s, dtype=torch.long)
+        heading = torch.zeros_like(s)
+        ring = segment_id == 0
+        angle = s / self.radius
+        heading = torch.where(ring, angle + math.pi / 2.0, heading)
+
+        heading = torch.where(segment_id == 1, torch.full_like(heading, math.pi), heading)
+        heading = torch.where(segment_id == 2, torch.full_like(heading, -math.pi / 2.0), heading)
+        heading = torch.where(segment_id == 3, torch.full_like(heading, 0.0), heading)
+        heading = torch.where(segment_id == 4, torch.full_like(heading, math.pi / 2.0), heading)
+
+        if self.clockwise:
+            heading = wrap_angle(heading + math.pi)
+        return heading
+
+    def curvature_at_s(
+        self, s: torch.Tensor, segment_id: torch.Tensor | None = None
+    ) -> torch.Tensor:
+        if segment_id is None:
+            segment_id = torch.zeros_like(s, dtype=torch.long)
+        curvature = torch.zeros_like(s)
+        ring = segment_id == 0
+        curvature = torch.where(ring, torch.full_like(curvature, 1.0 / self.radius), curvature)
+        if self.clockwise:
+            curvature = torch.where(ring, -curvature, curvature)
+        return curvature
+
+    def s_coordinate(self, pos: torch.Tensor) -> torch.Tensor:
+        _, _, s = self._centerline_from_pos(pos)
+        return s
+
+    def distance_to_boundaries(self, pos: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        heading, center, _ = self._centerline_from_pos(pos)
+        lane_dir = torch.stack([torch.cos(heading), torch.sin(heading)], dim=-1)
+        offset_vec = pos - center
+        offset = lane_dir[..., 0] * offset_vec[..., 1] - lane_dir[..., 1] * offset_vec[..., 0]
+        half = self.lane_width / 2.0
+        dl = half - offset
+        dr = half + offset
+        return dl, dr
+
+    def length(self) -> float:
+        return self._length
+
+    def segment_id(self, pos: torch.Tensor) -> torch.Tensor:
+        _, _, _, segment = self._centerline_from_pos(pos, return_segment=True)
+        return segment
+
+    def wrap_mask(self, segment_id: torch.Tensor) -> torch.Tensor:
+        return segment_id == 0
+
+    def merge_s(self, segment_id: torch.Tensor) -> torch.Tensor:
+        merge_s = torch.zeros_like(segment_id, dtype=torch.float)
+        for idx, angle in enumerate(self._merge_angles.tolist(), start=1):
+            merge_s = torch.where(
+                segment_id == idx, torch.full_like(merge_s, angle * self.radius), merge_s
+            )
+        return merge_s
+
+    def closest_conflicting(
+        self, state: VehicleState
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        segment_id = self.segment_id(state.pos)
+        ring = segment_id == 0
+        entry = segment_id != 0
+
+        s_coord = self.s_coordinate(state.pos)
+        merge_s = self.merge_s(segment_id)
+
+        ring_s = s_coord
+        ring_speed = state.speed
+
+        merge_s_i = merge_s.unsqueeze(-1)
+        ring_s_j = ring_s.unsqueeze(-2)
+        ring_dist = torch.remainder(merge_s_i - ring_s_j, self._length)
+
+        ring_mask_j = ring.unsqueeze(-2)
+        entry_mask_i = entry.unsqueeze(-1)
+        ring_dist = torch.where(
+            ring_mask_j & entry_mask_i, ring_dist, torch.full_like(ring_dist, float("inf"))
+        )
+
+        d_ccv, idx = torch.min(ring_dist, dim=-1)
+        idx = idx.to(torch.long)
+        speed_ccv = torch.gather(ring_speed, 1, idx)
+        t_ccv = d_ccv / torch.clamp(speed_ccv, min=1e-3)
+
+        d_ccv = torch.where(entry, d_ccv, torch.full_like(d_ccv, float("inf")))
+        t_ccv = torch.where(entry, t_ccv, torch.full_like(t_ccv, float("inf")))
+        return d_ccv, t_ccv, entry
+
+    def _centerline_from_pos(
+        self, pos: torch.Tensor, return_segment: bool = False
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        x = pos[..., 0]
+        y = pos[..., 1]
+
+        r = torch.sqrt(x**2 + y**2)
+        dist_ring = torch.abs(r - self.radius)
+
+        x_east = torch.clamp(x, self.radius, self.radius + self.arm_length)
+        dist_east = torch.sqrt((x - x_east) ** 2 + y**2)
+        s_east = self.radius + self.arm_length - x_east
+        heading_east = torch.full_like(x, math.pi)
+
+        x_west = torch.clamp(x, -self.radius - self.arm_length, -self.radius)
+        dist_west = torch.sqrt((x - x_west) ** 2 + y**2)
+        s_west = x_west + self.radius + self.arm_length
+        heading_west = torch.zeros_like(x)
+
+        y_north = torch.clamp(y, self.radius, self.radius + self.arm_length)
+        dist_north = torch.sqrt(x**2 + (y - y_north) ** 2)
+        s_north = self.radius + self.arm_length - y_north
+        heading_north = torch.full_like(x, -math.pi / 2.0)
+
+        y_south = torch.clamp(y, -self.radius - self.arm_length, -self.radius)
+        dist_south = torch.sqrt(x**2 + (y - y_south) ** 2)
+        s_south = y_south + self.radius + self.arm_length
+        heading_south = torch.full_like(x, math.pi / 2.0)
+
+        dist_stack = torch.stack([dist_ring, dist_east, dist_north, dist_west, dist_south], dim=-1)
+        idx = torch.argmin(dist_stack, dim=-1)
+
+        angle = torch.remainder(torch.atan2(y, x), 2.0 * math.pi)
+        s_ring = angle * self.radius
+        heading_ring = angle + math.pi / 2.0
+
+        s_stack = torch.stack([s_ring, s_east, s_north, s_west, s_south], dim=-1)
+        heading_stack = torch.stack(
+            [heading_ring, heading_east, heading_north, heading_west, heading_south], dim=-1
+        )
+
+        x_ring = self.radius * torch.cos(angle)
+        y_ring = self.radius * torch.sin(angle)
+        x_stack = torch.stack(
+            [x_ring, x_east, torch.zeros_like(x), x_west, torch.zeros_like(x)], dim=-1
+        )
+        y_stack = torch.stack(
+            [y_ring, torch.zeros_like(y), y_north, torch.zeros_like(y), y_south], dim=-1
+        )
+
+        gather = idx.unsqueeze(-1)
+        s_sel = torch.gather(s_stack, -1, gather).squeeze(-1)
+        heading_sel = torch.gather(heading_stack, -1, gather).squeeze(-1)
+        x_sel = torch.gather(x_stack, -1, gather).squeeze(-1)
+        y_sel = torch.gather(y_stack, -1, gather).squeeze(-1)
+
+        if self.clockwise:
+            heading_sel = wrap_angle(heading_sel + math.pi)
+            s_sel = torch.where(
+                idx == 0, torch.remainder(self._length - s_sel, self._length), s_sel
+            )
+
+        center = torch.stack([x_sel, y_sel], dim=-1)
+        if return_segment:
+            return heading_sel, center, s_sel, idx
+        return heading_sel, center, s_sel, None

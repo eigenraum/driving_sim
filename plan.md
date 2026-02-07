@@ -14,6 +14,8 @@
 - Added experiment tracking (CSV + optional TensorBoard) and checkpoints.
 - Aligned PPO policy with squashed Gaussian actions and action scaling.
 - Implemented Sackmann single-agent reward mode and tests.
+- Added preference-conditioned observations and cooperative reward terms.
+- Implemented oval and roundabout maps.
 
 ## PPO Reproduction Plan (Chapter 5)
 1. **Document PPO chapter requirements**
@@ -41,5 +43,6 @@
 ## Execution Status
 - Step 1: **Complete** (PPO chapter extracted; plan + deviations documented).
 - Step 2: **Complete** (policy/value nets + squashed Gaussian + scaling).
-- Step 3: **In progress** (single-agent reward done; cooperative reward + culpability pending).
-- Step 4–7: **Pending** (will execute sequentially with commits + tests per step).
+- Step 3: **In progress** (cooperative reward + culpability implemented; validate vs. thesis).
+- Step 4: **Complete** (oval + roundabout maps added).
+- Step 5–7: **Pending** (will execute sequentially with commits + tests per step).

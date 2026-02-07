@@ -40,4 +40,7 @@ class KinematicBicycleModel:
             width=state.width,
             active=state.active,
             s=None,
+            pref_time_gap=state.pref_time_gap,
+            pref_distance=state.pref_distance,
+            pref_acc_weight=state.pref_acc_weight,
         )

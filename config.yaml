@@ -1,0 +1,45 @@
+# Central configuration for PPO Driving
+reward:
+  mode: sackmann_single
+  vel_weight: 0.4342944819032518
+  acc_weight: 0.04825494243369464
+  vel_epsilon: 0.1
+  offtrack_penalty: -100.0
+  collision_base_penalty: -20.0
+  collision_vel_weight: 2.0
+  time_gap_penalty: -10.0
+  distance_penalty: -10.0
+  row_penalty: -10.0
+  time_gap_min: 1.0
+  distance_min: 2.0
+
+preferences:
+  enabled: false
+  mode: fixed
+  time_gap_min: 1.0
+  distance_min: 2.0
+  lat_acc_opt: 1.5
+  time_gap_range: [0.5, 2.0]
+  distance_range: [1.0, 6.0]
+  lat_acc_range: [1.5, 4.0]
+  include_in_obs: true
+
+maps:
+  straight:
+    length: 200.0
+    lane_width: 7.0
+  circle:
+    radius: 25.0
+    lane_width: 7.0
+    clockwise: false
+  oval:
+    straight_length: 150.0
+    radius: 15.0
+    lane_width: 5.0
+    clockwise: false
+  roundabout:
+    radius: 20.0
+    lane_width: 5.0
+    arm_length: 60.0
+    arm_width: 5.0
+    clockwise: false
