@@ -11,6 +11,13 @@ from ppo_driving.rl.ppo import ActorCritic, PPOConfig, RolloutBuffer
 
 
 @dataclass
+class RolloutMetrics:
+    reward_mean: float
+    reward_std: float
+    done_rate: float
+
+
+@dataclass
 class PPOUpdateMetrics:
     policy_loss: float
     value_loss: float
@@ -31,8 +38,17 @@ class PPOTrainer:
         self.device = torch.device(config.device)
         self.optimizer = torch.optim.Adam(self.policy.parameters(), lr=config.lr)
         self.buffer: RolloutBuffer | None = None
+        limits = env.config.limits
+        self._accel_scale = 0.5 * (limits.max_accel - limits.min_accel)
+        self._accel_bias = 0.5 * (limits.max_accel + limits.min_accel)
+        self._steer_scale = limits.max_steer
 
-    def collect_rollouts(self, state: VehicleState) -> VehicleState:
+    def _scale_action(self, action: torch.Tensor) -> torch.Tensor:
+        accel = action[..., 0] * self._accel_scale + self._accel_bias
+        steer = action[..., 1] * self._steer_scale
+        return torch.stack([accel, steer], dim=-1)
+
+    def collect_rollouts(self, state: VehicleState) -> tuple[VehicleState, RolloutMetrics]:
         obs = self.env.observe(state)
         batch_size, num_vehicles, obs_dim = obs.shape
         num_envs = batch_size * num_vehicles
@@ -53,9 +69,9 @@ class PPOTrainer:
             with torch.no_grad():
                 dist, value = self.policy(obs_flat)
                 action_flat = dist.sample()
-                log_prob = dist.log_prob(action_flat).sum(dim=-1)
+                log_prob = dist.log_prob(action_flat)
 
-            action = action_flat.view(batch_size, num_vehicles, action_dim)
+            action = self._scale_action(action_flat).view(batch_size, num_vehicles, action_dim)
             step = self.env.step(state, action)
 
             reward_flat = step.reward.view(num_envs)
@@ -82,7 +98,14 @@ class PPOTrainer:
         self.buffer.compute_returns_advantages(
             last_value=last_value, gamma=self.config.gamma, gae_lambda=self.config.gae_lambda
         )
-        return state
+        reward_mean = float(self.buffer.rewards.mean().item())
+        reward_std = float(self.buffer.rewards.std().item())
+        done_rate = float(self.buffer.dones.mean().item())
+        return state, RolloutMetrics(
+            reward_mean=reward_mean,
+            reward_std=reward_std,
+            done_rate=done_rate,
+        )
 
     def update(self) -> PPOUpdateMetrics:
         if self.buffer is None:
@@ -102,7 +125,7 @@ class PPOTrainer:
         for _ in range(self.config.update_epochs):
             for batch in batches:
                 dist, value = self.policy(batch["obs"])
-                log_prob = dist.log_prob(batch["actions"]).sum(dim=-1)
+                log_prob = dist.log_prob(batch["actions"])
                 entropy = dist.entropy().sum(dim=-1).mean()
 
                 ratio = torch.exp(log_prob - batch["log_probs"])

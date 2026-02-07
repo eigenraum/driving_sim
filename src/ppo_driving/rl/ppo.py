@@ -20,7 +20,35 @@ class PPOConfig:
     vf_coef: float = 0.5
     max_grad_norm: float = 0.5
     normalize_adv: bool = True
+    sigma_min: float = 1e-2
     device: str = "cpu"
+
+
+def _atanh(x: torch.Tensor) -> torch.Tensor:
+    return 0.5 * (torch.log1p(x) - torch.log1p(-x))
+
+
+class SquashedNormal:
+    def __init__(self, mean: torch.Tensor, std: torch.Tensor, eps: float = 1e-6) -> None:
+        self.base_dist = Normal(mean, std)
+        self.eps = eps
+
+    def sample(self) -> torch.Tensor:
+        z = self.base_dist.sample()
+        return torch.tanh(z)
+
+    def log_prob(self, value: torch.Tensor) -> torch.Tensor:
+        clipped = torch.clamp(value, -1 + self.eps, 1 - self.eps)
+        pre_tanh = _atanh(clipped)
+        log_prob = self.base_dist.log_prob(pre_tanh) - torch.log(1 - clipped**2 + self.eps)
+        return log_prob.sum(dim=-1)
+
+    def entropy(self) -> torch.Tensor:
+        return self.base_dist.entropy()
+
+    @property
+    def mean(self) -> torch.Tensor:
+        return torch.tanh(self.base_dist.mean)
 
 
 class ActorCritic(nn.Module):
@@ -28,26 +56,34 @@ class ActorCritic(nn.Module):
         self,
         obs_dim: int,
         action_dim: int,
-        hidden_sizes: tuple[int, int] = (128, 128),
+        hidden_sizes: tuple[int, int] = (50, 50),
+        sigma_min: float = 1e-2,
     ) -> None:
         super().__init__()
+        self.sigma_min = sigma_min
+
+        self.policy_net = self._build_mlp(obs_dim, hidden_sizes, action_dim)
+        self.value_net = self._build_mlp(obs_dim, hidden_sizes, 1)
+        self.log_std = nn.Parameter(torch.zeros(action_dim))
+
+    def _build_mlp(
+        self, input_dim: int, hidden_sizes: tuple[int, int], output_dim: int
+    ) -> nn.Sequential:
         layers: list[nn.Module] = []
-        last_dim = obs_dim
+        last_dim = input_dim
         for hidden in hidden_sizes:
             layers.append(nn.Linear(last_dim, hidden))
             layers.append(nn.Tanh())
             last_dim = hidden
-        self.backbone = nn.Sequential(*layers)
-        self.policy_mean = nn.Linear(last_dim, action_dim)
-        self.value_head = nn.Linear(last_dim, 1)
-        self.log_std = nn.Parameter(torch.zeros(action_dim))
+        layers.append(nn.Linear(last_dim, output_dim))
+        return nn.Sequential(*layers)
 
-    def forward(self, obs: torch.Tensor) -> tuple[Normal, torch.Tensor]:
-        features = self.backbone(obs)
-        mean = self.policy_mean(features)
-        std = torch.exp(self.log_std).expand_as(mean)
-        dist = Normal(mean, std)
-        value = self.value_head(features).squeeze(-1)
+    def forward(self, obs: torch.Tensor) -> tuple[SquashedNormal, torch.Tensor]:
+        mean = self.policy_net(obs)
+        std = torch.exp(self.log_std).clamp(min=self.sigma_min)
+        std = std.expand_as(mean)
+        dist = SquashedNormal(mean, std)
+        value = self.value_net(obs).squeeze(-1)
         return dist, value
 
 

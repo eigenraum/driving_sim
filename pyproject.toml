@@ -32,6 +32,7 @@ dev = [
 [project.scripts]
 ppo-driving = "ppo_driving.cli:main"
 ppo-driving-train = "ppo_driving.train_ppo:main"
+ppo-driving-eval = "ppo_driving.eval_ppo:main"
 
 [tool.ruff]
 line-length = 100

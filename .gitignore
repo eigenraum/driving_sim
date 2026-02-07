@@ -19,3 +19,7 @@ __pycache__/
 # Build
 build/
 dist/
+
+# Experiment artifacts
+runs/
+checkpoints/

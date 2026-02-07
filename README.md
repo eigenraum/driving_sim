@@ -58,6 +58,30 @@ Ray observations for training:
 ppo-driving-train --obs-type ray --num-rays 11 --ray-fov 3.14159 --ray-range 60
 ```
 
+## Experiment Tracking
+Runs are logged under `runs/` with per-run folders. Metrics are written to `metrics.csv`
+and, if TensorBoard is available, to TensorBoard event files.
+
+To compare, zoom, and highlight runs:
+
+```bash
+tensorboard --logdir runs
+```
+
+## Visualize a Trained Policy
+Training saves a checkpoint to `checkpoints/<run_name>/checkpoint_last.pt`. To render the
+final policy:
+
+```bash
+ppo-driving-eval --checkpoint checkpoints/<run_name>/checkpoint_last.pt --render
+```
+
+Render ray observations for a single actor:
+
+```bash
+ppo-driving-eval --checkpoint checkpoints/<run_name>/checkpoint_last.pt --render --render-obs --obs-actor 0 --obs-type ray
+```
+
 Interactive CLI (step/run/reset):
 
 ```bash

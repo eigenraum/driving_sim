@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
+from pathlib import Path
+
+import torch
 
 from ppo_driving.core.config import SimulationConfig
 from ppo_driving.core.env import MultiAgentEnv
 from ppo_driving.core.maps import BaseMap, CircleMap, StraightMap
 from ppo_driving.rl.ppo import ActorCritic, PPOConfig
+from ppo_driving.rl.tracking import ExperimentLogger, config_to_dict
 from ppo_driving.rl.trainer import PPOTrainer
 
 
@@ -41,6 +46,13 @@ def main() -> None:
     parser.add_argument("--ent-coef", type=float, default=0.01)
     parser.add_argument("--vf-coef", type=float, default=0.5)
     parser.add_argument("--max-grad-norm", type=float, default=0.5)
+    parser.add_argument("--sigma-min", type=float, default=1e-2)
+    parser.add_argument("--logdir", default="runs")
+    parser.add_argument("--run-name", default=None)
+    parser.add_argument("--no-tensorboard", action="store_true")
+    parser.add_argument("--checkpoint-dir", default="checkpoints")
+    parser.add_argument("--save-every", type=int, default=0)
+    parser.add_argument("--no-save", action="store_true")
 
     args = parser.parse_args()
 
@@ -63,7 +75,7 @@ def main() -> None:
     obs_dim = obs.shape[-1]
     action_dim = 2
 
-    policy = ActorCritic(obs_dim, action_dim).to(args.device)
+    policy = ActorCritic(obs_dim, action_dim, sigma_min=args.sigma_min).to(args.device)
 
     ppo_cfg = PPOConfig(
         rollout_steps=args.rollout_steps,
@@ -76,19 +88,65 @@ def main() -> None:
         ent_coef=args.ent_coef,
         vf_coef=args.vf_coef,
         max_grad_norm=args.max_grad_norm,
+        sigma_min=args.sigma_min,
         device=args.device,
     )
 
     trainer = PPOTrainer(env, policy, ppo_cfg)
 
+    run_name = args.run_name or (
+        f"ppo_{args.map}_{args.obs_type}_b{args.batch}_n{args.vehicles}_"
+        f"{datetime.now():%Y%m%d_%H%M%S}"
+    )
+    logger = ExperimentLogger(args.logdir, run_name, enable_tensorboard=not args.no_tensorboard)
+    logger.log_config(
+        {
+            "sim": config_to_dict(sim_cfg),
+            "ppo": config_to_dict(ppo_cfg),
+            "map": args.map,
+            "obs_type": args.obs_type,
+        }
+    )
+
+    checkpoint_dir = Path(args.checkpoint_dir) / run_name
+    if not args.no_save or args.save_every > 0:
+        checkpoint_dir.mkdir(parents=True, exist_ok=True)
+
+    def save_checkpoint(update: int, name: str) -> None:
+        if args.no_save:
+            return
+        payload = {
+            "policy_state": policy.state_dict(),
+            "obs_dim": obs_dim,
+            "action_dim": action_dim,
+            "update": update,
+            "sim": config_to_dict(sim_cfg),
+            "ppo": config_to_dict(ppo_cfg),
+            "map": args.map,
+            "obs_type": args.obs_type,
+        }
+        torch.save(payload, checkpoint_dir / name)
+
     for update in range(1, args.updates + 1):
-        state = trainer.collect_rollouts(state)
+        state, rollout = trainer.collect_rollouts(state)
         metrics = trainer.update()
+        logger.log_scalar("rollout/reward_mean", rollout.reward_mean, update)
+        logger.log_scalar("rollout/reward_std", rollout.reward_std, update)
+        logger.log_scalar("rollout/done_rate", rollout.done_rate, update)
+        logger.log_scalar("loss/policy", metrics.policy_loss, update)
+        logger.log_scalar("loss/value", metrics.value_loss, update)
+        logger.log_scalar("loss/entropy", metrics.entropy, update)
+        logger.log_scalar("loss/total", metrics.total_loss, update)
+        if args.save_every > 0 and update % args.save_every == 0:
+            save_checkpoint(update, f"checkpoint_{update:06d}.pt")
         print(
             f"update={update} policy_loss={metrics.policy_loss:.4f} "
             f"value_loss={metrics.value_loss:.4f} entropy={metrics.entropy:.4f} "
             f"total_loss={metrics.total_loss:.4f}"
         )
+
+    save_checkpoint(args.updates, "checkpoint_last.pt")
+    logger.close()
 
 
 if __name__ == "__main__":
