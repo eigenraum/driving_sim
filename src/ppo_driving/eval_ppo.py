@@ -11,6 +11,7 @@ from ppo_driving.core.env import MultiAgentEnv
 from ppo_driving.core.maps import BaseMap, CircleMap, OvalMap, RoundaboutMap, StraightMap
 from ppo_driving.rl.ppo import ActorCritic
 from ppo_driving.viz.pygame_viz import PygameRenderer
+from ppo_driving.viz.text_viz import TextRenderer
 
 
 def build_map(name: str, config: SimulationConfig) -> BaseMap:
@@ -35,6 +36,7 @@ def build_map(name: str, config: SimulationConfig) -> BaseMap:
             lane_width=cfg.lane_width,
             arm_length=cfg.arm_length,
             arm_width=cfg.arm_width,
+            arm_lanes=cfg.arm_lanes,
             clockwise=cfg.clockwise,
         )
     raise ValueError(f"Unknown map: {name}")
@@ -59,6 +61,10 @@ def main() -> None:
     parser.add_argument("--render", action="store_true")
     parser.add_argument("--render-obs", action="store_true")
     parser.add_argument("--obs-actor", type=int, default=None)
+    parser.add_argument("--text-render", action="store_true")
+    parser.add_argument("--text-width", type=int, default=80)
+    parser.add_argument("--text-height", type=int, default=40)
+    parser.add_argument("--text-no-clear", action="store_true")
 
     defaults = {action.dest: action.default for action in parser._actions}
     args = parser.parse_args()
@@ -125,6 +131,13 @@ def main() -> None:
             obs_actor=args.obs_actor,
             ray_config=sim_cfg.ray_observation if args.obs_type == "ray" else None,
         )
+    text_renderer = None
+    if args.text_render:
+        text_renderer = TextRenderer(
+            road_map,
+            width=args.text_width,
+            height=args.text_height,
+        )
 
     for _ in range(args.steps):
         obs = env.observe(state)
@@ -143,6 +156,9 @@ def main() -> None:
             state = env.reset_done(state, step.done)
         if renderer is not None and not renderer.render(state, obs=obs):
             break
+        if text_renderer is not None:
+            text = text_renderer.render(state, actor=args.obs_actor, clear=not args.text_no_clear)
+            print(text, flush=True)
 
     if renderer is not None:
         renderer.close()

@@ -41,6 +41,7 @@ def build_map(name: str, config: SimulationConfig) -> BaseMap:
             lane_width=cfg.lane_width,
             arm_length=cfg.arm_length,
             arm_width=cfg.arm_width,
+            arm_lanes=cfg.arm_lanes,
             clockwise=cfg.clockwise,
         )
     raise ValueError(f"Unknown map: {name}")

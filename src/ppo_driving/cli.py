@@ -12,6 +12,7 @@ from ppo_driving.core.policy import ConstantSpeedPolicy
 from ppo_driving.core.rewards import RewardFunction
 from ppo_driving.core.simulator import Simulator
 from ppo_driving.viz.pygame_viz import PygameRenderer
+from ppo_driving.viz.text_viz import TextRenderer
 
 
 def build_map(name: str, config: SimulationConfig) -> BaseMap:
@@ -36,6 +37,7 @@ def build_map(name: str, config: SimulationConfig) -> BaseMap:
             lane_width=cfg.lane_width,
             arm_length=cfg.arm_length,
             arm_width=cfg.arm_width,
+            arm_lanes=cfg.arm_lanes,
             clockwise=cfg.clockwise,
         )
     raise ValueError(f"Unknown map: {name}")
@@ -53,6 +55,8 @@ def run_steps(
     steps: int,
     renderer: PygameRenderer | None,
     debug: bool,
+    text_renderer: TextRenderer | None,
+    args: argparse.Namespace,
 ) -> tuple:
     for k in range(steps):
         result = sim.step(state)
@@ -64,12 +68,22 @@ def run_steps(
                 obs = sim.observation_model.compute(state)
             if not renderer.render(state, info_text=info_text, obs=obs):
                 return state, False
+        if text_renderer is not None:
+            text = text_renderer.render(state, actor=args.obs_actor, clear=not args.text_no_clear)
+            print(text, flush=True)
         if debug and renderer is None:
             print(summarize(k, result.reward, state.speed))
     return state, True
 
 
-def interactive_loop(sim: Simulator, state, renderer: PygameRenderer | None, debug: bool) -> None:
+def interactive_loop(
+    sim: Simulator,
+    state,
+    renderer: PygameRenderer | None,
+    debug: bool,
+    text_renderer: TextRenderer | None,
+    args: argparse.Namespace,
+) -> None:
     print("Interactive CLI. Commands: step [n], run [n], reset, stats, quit")
     step_counter = 0
     while True:
@@ -95,7 +109,7 @@ def interactive_loop(sim: Simulator, state, renderer: PygameRenderer | None, deb
             print(summarize(step_counter, torch.zeros_like(state.speed), state.speed))
             continue
         if cmd in {"step", "run"}:
-            state, ok = run_steps(sim, state, arg, renderer, debug)
+            state, ok = run_steps(sim, state, arg, renderer, debug, text_renderer, args)
             step_counter += arg
             if not ok:
                 break
@@ -123,6 +137,10 @@ def main() -> None:
     parser.add_argument("--config", default="config.yaml")
     parser.add_argument("--render", action="store_true")
     parser.add_argument("--fps", type=int, default=30)
+    parser.add_argument("--text-render", action="store_true")
+    parser.add_argument("--text-width", type=int, default=80)
+    parser.add_argument("--text-height", type=int, default=40)
+    parser.add_argument("--text-no-clear", action="store_true")
     parser.add_argument("--target-speed", type=float, default=8.0)
     parser.add_argument(
         "--reward-mode",
@@ -186,13 +204,21 @@ def main() -> None:
             ray_config=config.ray_observation if args.obs_type == "ray" else None,
         )
 
+    text_renderer = None
+    if args.text_render:
+        text_renderer = TextRenderer(
+            road_map,
+            width=args.text_width,
+            height=args.text_height,
+        )
+
     if args.interactive:
-        interactive_loop(sim, state, renderer, args.debug)
+        interactive_loop(sim, state, renderer, args.debug, text_renderer, args)
         if renderer is not None:
             renderer.close()
         return
 
-    _, ok = run_steps(sim, state, args.steps, renderer, args.debug)
+    _, ok = run_steps(sim, state, args.steps, renderer, args.debug, text_renderer, args)
     if renderer is not None:
         renderer.close()
     if not ok:

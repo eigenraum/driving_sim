@@ -1,0 +1,104 @@
+from __future__ import annotations
+
+import math
+
+import torch
+
+from ppo_driving.core.maps import BaseMap, CircleMap, OvalMap, RoundaboutMap, StraightMap
+from ppo_driving.core.state import VehicleState
+
+
+class TextRenderer:
+    def __init__(
+        self,
+        road_map: BaseMap,
+        width: int = 80,
+        height: int = 40,
+        boundary_eps: float = 0.6,
+    ) -> None:
+        self.road_map = road_map
+        self.width = max(10, int(width))
+        self.height = max(10, int(height))
+        self.boundary_eps = boundary_eps
+        self.bounds = self._infer_bounds()
+
+    def _infer_bounds(self) -> tuple[float, float, float, float]:
+        if isinstance(self.road_map, StraightMap):
+            half = self.road_map.lane_width * 1.5
+            min_x = -self.road_map.lane_width * 0.5
+            max_x = self.road_map.length() + self.road_map.lane_width * 0.5
+            return min_x, max_x, -half, half
+        if isinstance(self.road_map, CircleMap):
+            extent = self.road_map.radius + self.road_map.lane_width
+            return -extent, extent, -extent, extent
+        if isinstance(self.road_map, OvalMap):
+            radius = self.road_map.radius + self.road_map.lane_width
+            min_x = -radius
+            max_x = self.road_map.straight_length + radius
+            return min_x, max_x, -radius, radius
+        if isinstance(self.road_map, RoundaboutMap):
+            extent = self.road_map.radius + self.road_map.arm_length + self.road_map.arm_width / 2.0
+            return -extent, extent, -extent, extent
+        return -50.0, 50.0, -50.0, 50.0
+
+    def _heading_glyph(self, heading: float) -> str:
+        angle = heading % (2.0 * math.pi)
+        if angle < math.pi / 4.0 or angle >= 7.0 * math.pi / 4.0:
+            return ">"
+        if angle < 3.0 * math.pi / 4.0:
+            return "^"
+        if angle < 5.0 * math.pi / 4.0:
+            return "<"
+        return "v"
+
+    def render(
+        self,
+        state: VehicleState,
+        actor: int | None = None,
+        clear: bool = True,
+    ) -> str:
+        min_x, max_x, min_y, max_y = self.bounds
+        xs = torch.linspace(min_x, max_x, self.width)
+        ys = torch.linspace(max_y, min_y, self.height)
+        grid_y, grid_x = torch.meshgrid(ys, xs, indexing="ij")
+        pos = torch.stack([grid_x, grid_y], dim=-1)
+
+        dl, dr = self.road_map.distance_to_boundaries(pos)
+        on_road = (dl >= 0.0) & (dr >= 0.0)
+        boundary = on_road & ((dl.abs() < self.boundary_eps) | (dr.abs() < self.boundary_eps))
+
+        grid = [[" " for _ in range(self.width)] for _ in range(self.height)]
+        on_road_list = on_road.tolist()
+        boundary_list = boundary.tolist()
+        for r in range(self.height):
+            for c in range(self.width):
+                if on_road_list[r][c]:
+                    grid[r][c] = "."
+                if boundary_list[r][c]:
+                    grid[r][c] = "#"
+
+        pos_state = state.pos[0].detach().cpu()
+        heading_state = state.heading[0].detach().cpu()
+        active = state.active[0].detach().cpu()
+
+        for i in range(pos_state.shape[0]):
+            if not bool(active[i]):
+                continue
+            x = float(pos_state[i, 0])
+            y = float(pos_state[i, 1])
+            col = int((x - min_x) / (max_x - min_x) * (self.width - 1))
+            row = int((max_y - y) / (max_y - min_y) * (self.height - 1))
+            col = max(0, min(self.width - 1, col))
+            row = max(0, min(self.height - 1, row))
+            glyph = (
+                "A"
+                if actor is not None and i == actor
+                else self._heading_glyph(float(heading_state[i]))
+            )
+            grid[row][col] = glyph
+
+        lines = ["".join(row) for row in grid]
+        text = "\n".join(lines)
+        if clear:
+            text = "\x1b[2J\x1b[H" + text
+        return text

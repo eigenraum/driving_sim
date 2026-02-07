@@ -405,16 +405,18 @@ class RoundaboutMap(BaseMap):
 
     def __init__(
         self,
-        radius: float = 20.0,
-        lane_width: float = 5.0,
+        radius: float = 30.0,
+        lane_width: float = 7.0,
         arm_length: float = 60.0,
         arm_width: float | None = None,
+        arm_lanes: int = 2,
         clockwise: bool = False,
     ) -> None:
         super().__init__(lane_width=lane_width)
         self.radius = radius
         self.arm_length = arm_length
-        self.arm_width = arm_width or lane_width
+        self.arm_lanes = max(1, int(arm_lanes))
+        self.arm_width = arm_width or (lane_width * float(self.arm_lanes))
         self.clockwise = clockwise
         self._length = 2.0 * math.pi * radius
 
@@ -459,9 +461,24 @@ class RoundaboutMap(BaseMap):
         pos[..., 1] = torch.where(south, -self.radius - dist, pos[..., 1])
         heading = torch.where(south, torch.full_like(heading, math.pi / 2.0), heading)
 
-        lateral = torch.rand((batch_size, num_vehicles), device=device, generator=generator) * (
-            self.arm_width * 0.8
-        ) - (self.arm_width * 0.4)
+        if self.arm_lanes > 1:
+            lane_width = self.arm_width / float(self.arm_lanes)
+            lane_idx = torch.randint(
+                0,
+                self.arm_lanes,
+                (batch_size, num_vehicles),
+                device=device,
+                generator=generator,
+            )
+            lane_center = (-0.5 * self.arm_width) + lane_width * (lane_idx.float() + 0.5)
+            lane_jitter = (
+                torch.rand((batch_size, num_vehicles), device=device, generator=generator) - 0.5
+            ) * (lane_width * 0.6)
+            lateral = lane_center + lane_jitter
+        else:
+            lateral = torch.rand((batch_size, num_vehicles), device=device, generator=generator) * (
+                self.arm_width * 0.8
+            ) - (self.arm_width * 0.4)
         normal = torch.stack([-torch.sin(heading), torch.cos(heading)], dim=-1)
         pos = pos + normal * lateral.unsqueeze(-1)
         heading = (
@@ -511,11 +528,17 @@ class RoundaboutMap(BaseMap):
         return s
 
     def distance_to_boundaries(self, pos: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        heading, center, _, _ = self._centerline_from_pos(pos)
+        heading, center, _, segment = self._centerline_from_pos(pos, return_segment=True)
         lane_dir = torch.stack([torch.cos(heading), torch.sin(heading)], dim=-1)
         offset_vec = pos - center
         offset = lane_dir[..., 0] * offset_vec[..., 1] - lane_dir[..., 1] * offset_vec[..., 0]
-        half = self.lane_width / 2.0
+        half_ring = self.lane_width / 2.0
+        half_arm = self.arm_width / 2.0
+        half = torch.where(
+            segment == 0,
+            torch.full_like(offset, half_ring),
+            torch.full_like(offset, half_arm),
+        )
         dl = half - offset
         dr = half + offset
         return dl, dr

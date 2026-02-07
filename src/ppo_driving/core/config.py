@@ -121,10 +121,11 @@ class OvalMapConfig:
 
 @dataclass
 class RoundaboutMapConfig:
-    radius: float = 20.0
-    lane_width: float = 5.0
+    radius: float = 30.0
+    lane_width: float = 7.0
     arm_length: float = 50.0
     arm_width: float | None = None
+    arm_lanes: int = 2
     clockwise: bool = False
 
 

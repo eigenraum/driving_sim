@@ -212,6 +212,36 @@ class PygameRenderer:
                 self.world_to_screen(arm_half, -r - arm),
                 2,
             )
+            if self.road_map.arm_width > self.road_map.lane_width * 1.2:
+                divider = (80, 80, 80)
+                pygame.draw.line(
+                    self.screen,
+                    divider,
+                    self.world_to_screen(r, 0.0),
+                    self.world_to_screen(r + arm, 0.0),
+                    1,
+                )
+                pygame.draw.line(
+                    self.screen,
+                    divider,
+                    self.world_to_screen(-r, 0.0),
+                    self.world_to_screen(-r - arm, 0.0),
+                    1,
+                )
+                pygame.draw.line(
+                    self.screen,
+                    divider,
+                    self.world_to_screen(0.0, r),
+                    self.world_to_screen(0.0, r + arm),
+                    1,
+                )
+                pygame.draw.line(
+                    self.screen,
+                    divider,
+                    self.world_to_screen(0.0, -r),
+                    self.world_to_screen(0.0, -r - arm),
+                    1,
+                )
         else:
             pass
 
