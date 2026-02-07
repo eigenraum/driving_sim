@@ -59,6 +59,20 @@ All agents share a single policy and their experiences are aggregated in a centr
 ppo-driving-train --map straight --batch 4 --vehicles 12 --updates 200
 ```
 
+## Live Training Visualization
+Render a single scene asynchronously while training runs in the background. The renderer reloads
+the latest checkpoint and replays a short rollout.
+
+```bash
+ppo-driving-train --map straight --live-render --live-render-steps 300
+```
+
+Render on a different map than training:
+
+```bash
+ppo-driving-train --map straight --live-render --live-render-map circle
+```
+
 Train with the Sackmann multi-agent reward + preferences:
 
 ```bash
@@ -110,6 +124,7 @@ Helpful flags:
 - `--render-obs --obs-actor 0` overlays ray observations for a single selected vehicle (requires `--obs-type ray`)
 - `--reward-mode sackmann_single|sackmann_multi` selects the Chapter 5 reward variants
 - `--config` loads central settings (maps, preferences, reward defaults)
+- `--live-render` starts an async visualization loop during training
 
 ## Notes
 The simulator is written to be easy to extend. Replace:

@@ -71,6 +71,8 @@ def main() -> None:
     sim_cfg = SimulationConfig()
     if args.config:
         apply_config(sim_cfg, load_yaml_config(args.config))
+    if isinstance(payload.get("sim"), dict):
+        apply_config(sim_cfg, payload["sim"])
     if sim_cfg.preferences.enabled:
         sim_cfg.observation.include_preferences = sim_cfg.preferences.include_in_obs
 
@@ -94,6 +96,13 @@ def main() -> None:
     road_map = build_map(args.map, sim_cfg)
     env = MultiAgentEnv(sim_cfg, road_map)
     state, _ = env.reset()
+
+    obs_sample = env.observe(state)
+    if obs_sample.shape[-1] != obs_dim:
+        raise ValueError(
+            f"Observation dim mismatch: env has {obs_sample.shape[-1]} features but checkpoint "
+            f"expects {obs_dim}. Check --config/--obs-type or preference settings."
+        )
 
     policy = ActorCritic(obs_dim, action_dim).to(args.device)
     policy.load_state_dict(payload["policy_state"])

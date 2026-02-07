@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 import argparse
+import multiprocessing as mp
+import sys
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -13,6 +16,7 @@ from ppo_driving.core.maps import BaseMap, CircleMap, OvalMap, RoundaboutMap, St
 from ppo_driving.rl.ppo import ActorCritic, PPOConfig
 from ppo_driving.rl.tracking import ExperimentLogger, config_to_dict
 from ppo_driving.rl.trainer import PPOTrainer
+from ppo_driving.viz.pygame_viz import PygameRenderer
 
 
 def build_map(name: str, config: SimulationConfig) -> BaseMap:
@@ -40,6 +44,131 @@ def build_map(name: str, config: SimulationConfig) -> BaseMap:
             clockwise=cfg.clockwise,
         )
     raise ValueError(f"Unknown map: {name}")
+
+
+def _atomic_torch_save(payload: dict, path: Path) -> None:
+    tmp_path = path.with_suffix(path.suffix + ".tmp")
+    torch.save(payload, tmp_path)
+    tmp_path.replace(path)
+
+
+def _live_render_loop(
+    stop_event: mp.Event,
+    checkpoint_dir: str,
+    map_override: str | None,
+    steps: int,
+    device: str,
+    poll_interval: float,
+    batch_size: int,
+    num_vehicles: int,
+    render_obs: bool,
+    obs_actor: int | None,
+    fps: int,
+) -> None:
+    checkpoint_path = Path(checkpoint_dir) / "checkpoint_last.pt"
+    last_mtime: float | None = None
+
+    while not stop_event.is_set():
+        if not checkpoint_path.exists():
+            time.sleep(poll_interval)
+            continue
+
+        try:
+            mtime = checkpoint_path.stat().st_mtime
+        except OSError:
+            time.sleep(poll_interval)
+            continue
+
+        if last_mtime is not None and mtime == last_mtime:
+            time.sleep(poll_interval)
+            continue
+        last_mtime = mtime
+
+        try:
+            payload = torch.load(checkpoint_path, map_location=device)
+        except Exception:
+            time.sleep(poll_interval)
+            continue
+
+        obs_dim = int(payload["obs_dim"])
+        action_dim = int(payload["action_dim"])
+
+        sim_cfg = SimulationConfig()
+        if isinstance(payload.get("sim"), dict):
+            apply_config(sim_cfg, payload["sim"])
+        if sim_cfg.preferences.enabled:
+            sim_cfg.observation.include_preferences = sim_cfg.preferences.include_in_obs
+
+        sim_cfg.batch_size = batch_size
+        sim_cfg.num_vehicles = num_vehicles
+        sim_cfg.device = device
+
+        map_name = map_override or payload.get("map", "straight")
+        try:
+            road_map = build_map(map_name, sim_cfg)
+        except ValueError as exc:
+            print(f"[live-render] {exc}", file=sys.stderr)
+            time.sleep(poll_interval)
+            continue
+
+        env = MultiAgentEnv(sim_cfg, road_map)
+        state, _ = env.reset()
+        obs_sample = env.observe(state)
+        if obs_sample.shape[-1] != obs_dim:
+            print(
+                f"[live-render] obs_dim mismatch: env={obs_sample.shape[-1]} checkpoint={obs_dim}",
+                file=sys.stderr,
+            )
+            time.sleep(poll_interval)
+            continue
+
+        sigma_min = 1e-2
+        if isinstance(payload.get("ppo"), dict):
+            sigma_min = float(payload["ppo"].get("sigma_min", sigma_min))
+        policy = ActorCritic(obs_dim, action_dim, sigma_min=sigma_min).to(device)
+        policy.load_state_dict(payload["policy_state"])
+        policy.eval()
+
+        if render_obs and sim_cfg.observation_type != "ray":
+            render_obs = False
+        if render_obs and obs_actor is None:
+            obs_actor = 0
+
+        renderer = PygameRenderer(
+            road_map,
+            fps=fps,
+            show_observation=render_obs,
+            obs_actor=obs_actor,
+            ray_config=sim_cfg.ray_observation if sim_cfg.observation_type == "ray" else None,
+        )
+
+        limits = sim_cfg.limits
+        accel_scale = 0.5 * (limits.max_accel - limits.min_accel)
+        accel_bias = 0.5 * (limits.max_accel + limits.min_accel)
+        steer_scale = limits.max_steer
+
+        for _ in range(steps):
+            if stop_event.is_set():
+                break
+            obs = env.observe(state)
+            batch_size, num_vehicles, _ = obs.shape
+            obs_flat = obs.view(batch_size * num_vehicles, obs_dim)
+            with torch.no_grad():
+                dist, _ = policy(obs_flat)
+                action_raw = dist.mean
+            accel = action_raw[..., 0] * accel_scale + accel_bias
+            steer = action_raw[..., 1] * steer_scale
+            action_flat = torch.stack([accel, steer], dim=-1)
+            action = action_flat.view(batch_size, num_vehicles, action_dim)
+            step = env.step(state, action)
+            state = step.state
+            if step.done.any():
+                state = env.reset_done(state, step.done)
+            if not renderer.render(state, obs=obs):
+                renderer.close()
+                return
+
+        renderer.close()
 
 
 def main() -> None:
@@ -81,9 +210,25 @@ def main() -> None:
     parser.add_argument("--checkpoint-dir", default="checkpoints")
     parser.add_argument("--save-every", type=int, default=0)
     parser.add_argument("--no-save", action="store_true")
+    parser.add_argument("--live-render", action="store_true")
+    parser.add_argument("--live-render-steps", type=int, default=300)
+    parser.add_argument(
+        "--live-render-map",
+        default=None,
+        choices=["straight", "circle", "oval", "roundabout"],
+    )
+    parser.add_argument("--live-render-batch", type=int, default=1)
+    parser.add_argument("--live-render-vehicles", type=int, default=None)
+    parser.add_argument("--live-render-poll", type=float, default=0.5)
+    parser.add_argument("--live-render-obs", action="store_true")
+    parser.add_argument("--live-render-obs-actor", type=int, default=None)
+    parser.add_argument("--live-render-fps", type=int, default=30)
 
     defaults = {action.dest: action.default for action in parser._actions}
     args = parser.parse_args()
+
+    if args.live_render and args.no_save:
+        raise ValueError("--live-render requires checkpoint saving (remove --no-save).")
 
     sim_cfg = SimulationConfig()
     if args.config:
@@ -155,6 +300,9 @@ def main() -> None:
     checkpoint_dir = Path(args.checkpoint_dir) / run_name
     if not args.no_save or args.save_every > 0:
         checkpoint_dir.mkdir(parents=True, exist_ok=True)
+    if args.live_render and args.save_every == 0:
+        args.save_every = 1
+        print("live-render enabled: forcing --save-every=1")
 
     def save_checkpoint(update: int, name: str) -> None:
         if args.no_save:
@@ -169,28 +317,59 @@ def main() -> None:
             "map": args.map,
             "obs_type": args.obs_type,
         }
-        torch.save(payload, checkpoint_dir / name)
+        _atomic_torch_save(payload, checkpoint_dir / name)
 
-    for update in range(1, args.updates + 1):
-        state, rollout = trainer.collect_rollouts(state)
-        metrics = trainer.update()
-        logger.log_scalar("rollout/reward_mean", rollout.reward_mean, update)
-        logger.log_scalar("rollout/reward_std", rollout.reward_std, update)
-        logger.log_scalar("rollout/done_rate", rollout.done_rate, update)
-        logger.log_scalar("loss/policy", metrics.policy_loss, update)
-        logger.log_scalar("loss/value", metrics.value_loss, update)
-        logger.log_scalar("loss/entropy", metrics.entropy, update)
-        logger.log_scalar("loss/total", metrics.total_loss, update)
-        if args.save_every > 0 and update % args.save_every == 0:
-            save_checkpoint(update, f"checkpoint_{update:06d}.pt")
-        print(
-            f"update={update} policy_loss={metrics.policy_loss:.4f} "
-            f"value_loss={metrics.value_loss:.4f} entropy={metrics.entropy:.4f} "
-            f"total_loss={metrics.total_loss:.4f}"
+    stop_event: mp.Event | None = None
+    render_process: mp.Process | None = None
+    if args.live_render:
+        if mp.get_start_method(allow_none=True) is None:
+            mp.set_start_method("spawn")
+        stop_event = mp.Event()
+        render_batch = args.live_render_batch
+        render_vehicles = args.live_render_vehicles or min(8, sim_cfg.num_vehicles)
+        render_process = mp.Process(
+            target=_live_render_loop,
+            args=(
+                stop_event,
+                str(checkpoint_dir),
+                args.live_render_map,
+                args.live_render_steps,
+                args.device,
+                args.live_render_poll,
+                render_batch,
+                render_vehicles,
+                args.live_render_obs,
+                args.live_render_obs_actor,
+                args.live_render_fps,
+            ),
         )
+        render_process.start()
 
-    save_checkpoint(args.updates, "checkpoint_last.pt")
-    logger.close()
+    try:
+        for update in range(1, args.updates + 1):
+            state, rollout = trainer.collect_rollouts(state)
+            metrics = trainer.update()
+            logger.log_scalar("rollout/reward_mean", rollout.reward_mean, update)
+            logger.log_scalar("rollout/reward_std", rollout.reward_std, update)
+            logger.log_scalar("rollout/done_rate", rollout.done_rate, update)
+            logger.log_scalar("loss/policy", metrics.policy_loss, update)
+            logger.log_scalar("loss/value", metrics.value_loss, update)
+            logger.log_scalar("loss/entropy", metrics.entropy, update)
+            logger.log_scalar("loss/total", metrics.total_loss, update)
+            if args.save_every > 0 and update % args.save_every == 0:
+                save_checkpoint(update, f"checkpoint_{update:06d}.pt")
+                save_checkpoint(update, "checkpoint_last.pt")
+            print(
+                f"update={update} policy_loss={metrics.policy_loss:.4f} "
+                f"value_loss={metrics.value_loss:.4f} entropy={metrics.entropy:.4f} "
+                f"total_loss={metrics.total_loss:.4f}"
+            )
+    finally:
+        save_checkpoint(args.updates, "checkpoint_last.pt")
+        logger.close()
+        if stop_event is not None and render_process is not None:
+            stop_event.set()
+            render_process.join(timeout=5.0)
 
 
 if __name__ == "__main__":
