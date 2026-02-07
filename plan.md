@@ -10,10 +10,32 @@
 - Added ray observation visualization for a single selected actor.
 - Fixed ray overlay to stop at the nearest hit (vehicle or boundary).
 - Added tests for ray distance computations (boundary + vehicle).
+- Implemented a shared-policy PPO scaffold, training entrypoint, and basic evaluation.
+- Added experiment tracking (CSV + optional TensorBoard) and checkpoints.
 
-## Future Tasks (Planned)
-- Investigate and fix any remaining ray distance computation issues identified by tests or visual inspection.
-- Add more maps (e.g., roundabout) and richer observation types.
-- Implement a trainable multi-agent policy (e.g., PPO) and training pipeline.
-- Extend reward shaping and termination conditions for RL training.
-- Add CI to run Ruff and pytest on each commit/PR.
+## PPO Reproduction Plan (Chapter 5)
+1. **Document PPO chapter requirements**
+   - Extract PPO/GAE formulas, policy/value architecture, squashed Gaussian action distribution, and hyperparameters from Chapter 5 + Appendix C.3/C.4.
+   - Capture single-agent setup (oval track, 11-dim observation, reward 5.41) and multi-agent setup (roundabout, 22-dim observation, collision handling, reward 5.45).
+2. **Align policy + value networks**
+   - Separate policy and value networks with shapes `(obs, 50, 50, outputs)` using tanh.
+   - Implement squashed Gaussian policy with independent log-std (clamped to σ_min=1e-2).
+   - Scale outputs to physical ranges (accel in [-7, 3], steer in [-π/7, π/7]).
+3. **Implement RL reward functions**
+   - Single-agent reward (Eq. 5.41): log-velocity reward, quadratic accel penalties, off-track penalty.
+   - Multi-agent extensions: collision penalty with culpability (Eq. 5.44) + time-gap, distance, right-of-way penalties (Eq. 5.45–5.48).
+4. **Implement training environments**
+   - Oval track map (Figure 5.4) with Frenet coordinates for single-agent training.
+   - Roundabout map + route intentions + conflict detection for multi-agent training.
+5. **Match training hyperparameters**
+   - PPO iterations, clip, minibatch, epochs, rollout length, dt, batch sizes (Tables C.3/C.4).
+6. **Evaluation + visualization**
+   - Render learned policy on the oval and roundabout maps, including demonstration scenarios.
+   - Add metrics for collisions, off-track rates, and returns.
+7. **Testing + documentation**
+   - Add unit tests for squashed Gaussian, reward computations, culpability rules, and map geometry.
+   - Write `observations.md` documenting deviations/limitations and missing dataset/map details.
+
+## Execution Status
+- Step 1: **In progress** (PPO chapter extracted; plan + deviations being documented).
+- Step 2–7: **Pending** (will execute sequentially with commits + tests per step).
