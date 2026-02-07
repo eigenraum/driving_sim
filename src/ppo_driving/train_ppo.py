@@ -327,6 +327,7 @@ def main() -> None:
         stop_event = mp.Event()
         render_batch = args.live_render_batch
         render_vehicles = args.live_render_vehicles or min(8, sim_cfg.num_vehicles)
+        save_checkpoint(0, "checkpoint_last.pt")
         render_process = mp.Process(
             target=_live_render_loop,
             args=(
