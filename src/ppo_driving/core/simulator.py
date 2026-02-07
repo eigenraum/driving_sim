@@ -11,7 +11,7 @@ from .maps import BaseMap
 from .observation import FeatureObservationModel, RayObservationModel
 from .policy import BasePolicy
 from .rewards import RewardFunction
-from .state import VehicleState
+from .state import Action, VehicleState
 
 
 @dataclass
@@ -59,8 +59,13 @@ class Simulator:
     def step(self, state: VehicleState) -> StepResult:
         obs = self.observation_model.compute(state)
         action = self.policy.act(obs, state)
+        limits = self.config.limits
+        action = Action(
+            accel=torch.clamp(action.accel, limits.min_accel, limits.max_accel),
+            steer=torch.clamp(action.steer, -limits.max_steer, limits.max_steer),
+        )
         next_state = self.kinematics.step(state, action, self.config.dt)
-        reward, info = self.reward_fn.compute(next_state, self.config.dt)
+        reward, info = self.reward_fn.compute(next_state, action, self.config.dt)
         return StepResult(state=next_state, obs=obs, reward=reward, info=info)
 
     def rollout(self, state: VehicleState, steps: int) -> list[StepResult]:

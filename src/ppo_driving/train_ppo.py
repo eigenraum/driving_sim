@@ -34,6 +34,11 @@ def main() -> None:
     parser.add_argument("--dt", type=float, default=0.2)
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument(
+        "--reward-mode",
+        default="sackmann_single",
+        choices=["baseline", "sackmann_single"],
+    )
 
     parser.add_argument("--rollout-steps", type=int, default=128)
     parser.add_argument("--updates", type=int, default=200)
@@ -67,6 +72,7 @@ def main() -> None:
     sim_cfg.ray_observation.num_rays = args.num_rays
     sim_cfg.ray_observation.fov = args.ray_fov
     sim_cfg.ray_observation.max_range = args.ray_range
+    sim_cfg.reward.mode = args.reward_mode
 
     road_map = build_map(args.map)
     env = MultiAgentEnv(sim_cfg, road_map)

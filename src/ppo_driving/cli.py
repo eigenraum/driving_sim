@@ -101,6 +101,11 @@ def main() -> None:
     parser.add_argument("--render", action="store_true")
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument("--target-speed", type=float, default=8.0)
+    parser.add_argument(
+        "--reward-mode",
+        default="baseline",
+        choices=["baseline", "sackmann_single"],
+    )
     parser.add_argument("--debug", action="store_true")
     parser.add_argument("--interactive", action="store_true")
 
@@ -118,10 +123,11 @@ def main() -> None:
     config.ray_observation.fov = args.ray_fov
     config.ray_observation.max_range = args.ray_range
     config.reward.target_speed = args.target_speed
+    config.reward.mode = args.reward_mode
 
     road_map = build_map(args.map)
     policy = ConstantSpeedPolicy(road_map, target_speed=args.target_speed)
-    reward_fn = RewardFunction(config.reward, road_map)
+    reward_fn = RewardFunction(config.reward, road_map, config.geometry)
 
     sim = Simulator(config, road_map, policy, reward_fn)
     state = sim.reset()

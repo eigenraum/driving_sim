@@ -64,11 +64,16 @@ class RayObservationConfig:
 
 @dataclass
 class RewardConfig:
+    mode: str = "baseline"
     progress_weight: float = 1.0
     lane_keep_weight: float = 0.5
     collision_weight: float = 10.0
     speed_weight: float = 0.1
     target_speed: float = 8.0
+    vel_weight: float = 1.0 / math.log(10.0)
+    acc_weight: float = 1.0 / (9.0 * math.log(10.0))
+    vel_epsilon: float = 0.1
+    offtrack_penalty: float = -100.0
 
 
 @dataclass

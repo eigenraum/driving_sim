@@ -42,7 +42,7 @@ class MultiAgentEnv:
                 observation_model = FeatureObservationModel(config.observation, road_map)
         self.observation_model = observation_model
 
-        self.reward_fn = reward_fn or RewardFunction(config.reward, road_map)
+        self.reward_fn = reward_fn or RewardFunction(config.reward, road_map, config.geometry)
 
         self._generator = torch.Generator(device=self.device)
         if config.seed is not None:
@@ -64,8 +64,14 @@ class MultiAgentEnv:
         if isinstance(action, torch.Tensor):
             action = Action(accel=action[..., 0], steer=action[..., 1])
 
+        limits = self.config.limits
+        action = Action(
+            accel=torch.clamp(action.accel, limits.min_accel, limits.max_accel),
+            steer=torch.clamp(action.steer, -limits.max_steer, limits.max_steer),
+        )
+
         next_state = self.kinematics.step(state, action, self.config.dt)
-        reward, info = self.reward_fn.compute(next_state, self.config.dt)
+        reward, info = self.reward_fn.compute(next_state, action, self.config.dt)
         done = self._done_mask(next_state, info)
         obs = self.observation_model.compute(next_state)
         return EnvStep(state=next_state, obs=obs, reward=reward, done=done, info=info)
