@@ -12,6 +12,8 @@
 - Added tests for ray distance computations (boundary + vehicle).
 - Implemented a shared-policy PPO scaffold, training entrypoint, and basic evaluation.
 - Added experiment tracking (CSV + optional TensorBoard) and checkpoints.
+- Aligned PPO policy with squashed Gaussian actions and action scaling.
+- Implemented Sackmann single-agent reward mode and tests.
 
 ## PPO Reproduction Plan (Chapter 5)
 1. **Document PPO chapter requirements**
@@ -37,5 +39,7 @@
    - Write `observations.md` documenting deviations/limitations and missing dataset/map details.
 
 ## Execution Status
-- Step 1: **In progress** (PPO chapter extracted; plan + deviations being documented).
-- Step 2–7: **Pending** (will execute sequentially with commits + tests per step).
+- Step 1: **Complete** (PPO chapter extracted; plan + deviations documented).
+- Step 2: **Complete** (policy/value nets + squashed Gaussian + scaling).
+- Step 3: **In progress** (single-agent reward done; cooperative reward + culpability pending).
+- Step 4–7: **Pending** (will execute sequentially with commits + tests per step).
