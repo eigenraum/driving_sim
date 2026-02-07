@@ -6,7 +6,7 @@ import pygame
 import torch
 
 from ppo_driving.core.config import RayObservationConfig
-from ppo_driving.core.maps import BaseMap, CircleMap, StraightMap
+from ppo_driving.core.maps import BaseMap, CircleMap, OvalMap, RoundaboutMap, StraightMap
 from ppo_driving.core.state import VehicleState
 
 
@@ -44,6 +44,18 @@ class PygameRenderer:
             radius = self.road_map.radius + self.road_map.lane_width
             center = (0.0, 0.0)
             scale = min(w, h) / (2.4 * radius)
+        elif isinstance(self.road_map, OvalMap):
+            radius = self.road_map.radius + self.road_map.lane_width / 2.0
+            straight = self.road_map.straight_length
+            center = (straight / 2.0, 0.0)
+            width = straight + 2.0 * radius
+            height = 2.0 * radius
+            scale = min(w / (width * 1.1), h / (height * 1.3))
+        elif isinstance(self.road_map, RoundaboutMap):
+            half_width = max(self.road_map.arm_width, self.road_map.lane_width) / 2.0
+            extent = self.road_map.radius + self.road_map.arm_length + half_width
+            center = (0.0, 0.0)
+            scale = min(w, h) / (2.4 * extent)
         else:
             center = (0.0, 0.0)
             scale = min(w, h) / 100.0
@@ -82,6 +94,124 @@ class PygameRenderer:
             inner = int((self.road_map.radius - self.road_map.lane_width / 2.0) * self.scale)
             pygame.draw.circle(self.screen, (200, 200, 200), center, outer, 2)
             pygame.draw.circle(self.screen, (200, 200, 200), center, inner, 2)
+        elif isinstance(self.road_map, OvalMap):
+            lane_half = self.road_map.lane_width / 2.0
+            r_outer = self.road_map.radius + lane_half
+            r_inner = max(self.road_map.radius - lane_half, 0.0)
+            straight = self.road_map.straight_length
+
+            for radius in (r_outer, r_inner):
+                # Bottom straight
+                x0, y0 = self.world_to_screen(0.0, -radius)
+                x1, y1 = self.world_to_screen(straight, -radius)
+                pygame.draw.line(self.screen, (200, 200, 200), (x0, y0), (x1, y1), 2)
+                # Top straight
+                x2, y2 = self.world_to_screen(0.0, radius)
+                x3, y3 = self.world_to_screen(straight, radius)
+                pygame.draw.line(self.screen, (200, 200, 200), (x2, y2), (x3, y3), 2)
+
+                # Right arc
+                right_center = (straight, 0.0)
+                rect_right = pygame.Rect(0, 0, 0, 0)
+                rect_right.width = int(2 * radius * self.scale)
+                rect_right.height = int(2 * radius * self.scale)
+                rect_right.center = self.world_to_screen(*right_center)
+                pygame.draw.arc(
+                    self.screen,
+                    (200, 200, 200),
+                    rect_right,
+                    -math.pi / 2.0,
+                    math.pi / 2.0,
+                    2,
+                )
+
+                # Left arc
+                left_center = (0.0, 0.0)
+                rect_left = pygame.Rect(0, 0, 0, 0)
+                rect_left.width = int(2 * radius * self.scale)
+                rect_left.height = int(2 * radius * self.scale)
+                rect_left.center = self.world_to_screen(*left_center)
+                pygame.draw.arc(
+                    self.screen,
+                    (200, 200, 200),
+                    rect_left,
+                    math.pi / 2.0,
+                    3.0 * math.pi / 2.0,
+                    2,
+                )
+        elif isinstance(self.road_map, RoundaboutMap):
+            lane_half = self.road_map.lane_width / 2.0
+            outer = self.road_map.radius + lane_half
+            inner = max(self.road_map.radius - lane_half, 0.0)
+            center = self.world_to_screen(0.0, 0.0)
+            pygame.draw.circle(self.screen, (200, 200, 200), center, int(outer * self.scale), 2)
+            pygame.draw.circle(self.screen, (200, 200, 200), center, int(inner * self.scale), 2)
+
+            arm_half = self.road_map.arm_width / 2.0
+            r = self.road_map.radius
+            arm = self.road_map.arm_length
+            color = (200, 200, 200)
+
+            # East arm
+            pygame.draw.line(
+                self.screen,
+                color,
+                self.world_to_screen(r, -arm_half),
+                self.world_to_screen(r + arm, -arm_half),
+                2,
+            )
+            pygame.draw.line(
+                self.screen,
+                color,
+                self.world_to_screen(r, arm_half),
+                self.world_to_screen(r + arm, arm_half),
+                2,
+            )
+            # West arm
+            pygame.draw.line(
+                self.screen,
+                color,
+                self.world_to_screen(-r, -arm_half),
+                self.world_to_screen(-r - arm, -arm_half),
+                2,
+            )
+            pygame.draw.line(
+                self.screen,
+                color,
+                self.world_to_screen(-r, arm_half),
+                self.world_to_screen(-r - arm, arm_half),
+                2,
+            )
+            # North arm
+            pygame.draw.line(
+                self.screen,
+                color,
+                self.world_to_screen(-arm_half, r),
+                self.world_to_screen(-arm_half, r + arm),
+                2,
+            )
+            pygame.draw.line(
+                self.screen,
+                color,
+                self.world_to_screen(arm_half, r),
+                self.world_to_screen(arm_half, r + arm),
+                2,
+            )
+            # South arm
+            pygame.draw.line(
+                self.screen,
+                color,
+                self.world_to_screen(-arm_half, -r),
+                self.world_to_screen(-arm_half, -r - arm),
+                2,
+            )
+            pygame.draw.line(
+                self.screen,
+                color,
+                self.world_to_screen(arm_half, -r),
+                self.world_to_screen(arm_half, -r - arm),
+                2,
+            )
         else:
             pass
 
