@@ -472,7 +472,7 @@ class RoundaboutMap(BaseMap):
         return pos, heading
 
     def lane_direction(self, pos: torch.Tensor) -> torch.Tensor:
-        heading, _, _ = self._centerline_from_pos(pos)
+        heading, _, _, _ = self._centerline_from_pos(pos)
         return unit_vector(torch.stack([torch.cos(heading), torch.sin(heading)], dim=-1))
 
     def lane_heading_at_s(
@@ -507,11 +507,11 @@ class RoundaboutMap(BaseMap):
         return curvature
 
     def s_coordinate(self, pos: torch.Tensor) -> torch.Tensor:
-        _, _, s = self._centerline_from_pos(pos)
+        _, _, s, _ = self._centerline_from_pos(pos)
         return s
 
     def distance_to_boundaries(self, pos: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        heading, center, _ = self._centerline_from_pos(pos)
+        heading, center, _, _ = self._centerline_from_pos(pos)
         lane_dir = torch.stack([torch.cos(heading), torch.sin(heading)], dim=-1)
         offset_vec = pos - center
         offset = lane_dir[..., 0] * offset_vec[..., 1] - lane_dir[..., 1] * offset_vec[..., 0]
