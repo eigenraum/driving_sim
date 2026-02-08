@@ -71,6 +71,9 @@ class BaseMap:
     def length(self) -> float:
         raise NotImplementedError
 
+    def centerline_paths(self, num_points: int = 200) -> list[torch.Tensor]:
+        return []
+
 
 class StraightMap(BaseMap):
     name = "straight"
@@ -129,6 +132,12 @@ class StraightMap(BaseMap):
 
     def length(self) -> float:
         return self._length
+
+    def centerline_paths(self, num_points: int = 200) -> list[torch.Tensor]:
+        num = max(2, int(num_points))
+        xs = torch.linspace(0.0, self._length, num)
+        ys = torch.zeros_like(xs)
+        return [torch.stack([xs, ys], dim=-1)]
 
 
 class CircleMap(BaseMap):
@@ -214,6 +223,13 @@ class CircleMap(BaseMap):
     def length(self) -> float:
         return self._length
 
+    def centerline_paths(self, num_points: int = 200) -> list[torch.Tensor]:
+        num = max(8, int(num_points))
+        angles = torch.linspace(0.0, 2.0 * math.pi, num)
+        x = self.radius * torch.cos(angles)
+        y = self.radius * torch.sin(angles)
+        return [torch.stack([x, y], dim=-1)]
+
 
 class OvalMap(BaseMap):
     name = "oval"
@@ -287,6 +303,33 @@ class OvalMap(BaseMap):
 
     def length(self) -> float:
         return self._length
+
+    def centerline_paths(self, num_points: int = 200) -> list[torch.Tensor]:
+        num = max(8, int(num_points))
+        seg = max(2, num // 4)
+        straight = self.straight_length
+        r = self.radius
+
+        xs_bottom = torch.linspace(0.0, straight, seg)
+        ys_bottom = torch.full_like(xs_bottom, -r)
+        bottom = torch.stack([xs_bottom, ys_bottom], dim=-1)
+
+        angles_right = torch.linspace(-math.pi / 2.0, math.pi / 2.0, seg)
+        xr = straight + r * torch.cos(angles_right)
+        yr = r * torch.sin(angles_right)
+        right = torch.stack([xr, yr], dim=-1)
+
+        xs_top = torch.linspace(straight, 0.0, seg)
+        ys_top = torch.full_like(xs_top, r)
+        top = torch.stack([xs_top, ys_top], dim=-1)
+
+        angles_left = torch.linspace(math.pi / 2.0, 3.0 * math.pi / 2.0, seg)
+        xl = r * torch.cos(angles_left)
+        yl = r * torch.sin(angles_left)
+        left = torch.stack([xl, yl], dim=-1)
+
+        path = torch.cat([bottom, right, top, left], dim=0)
+        return [path]
 
     def _centerline_from_s(
         self, s: torch.Tensor
@@ -546,6 +589,21 @@ class RoundaboutMap(BaseMap):
 
     def length(self) -> float:
         return self._length
+
+    def centerline_paths(self, num_points: int = 200) -> list[torch.Tensor]:
+        num = max(8, int(num_points))
+        angles = torch.linspace(0.0, 2.0 * math.pi, num)
+        ring = torch.stack(
+            [self.radius * torch.cos(angles), self.radius * torch.sin(angles)], dim=-1
+        )
+
+        arm_points = max(2, num // 8)
+        arm = torch.linspace(0.0, self.arm_length, arm_points)
+        east = torch.stack([self.radius + arm, torch.zeros_like(arm)], dim=-1)
+        west = torch.stack([-self.radius - arm, torch.zeros_like(arm)], dim=-1)
+        north = torch.stack([torch.zeros_like(arm), self.radius + arm], dim=-1)
+        south = torch.stack([torch.zeros_like(arm), -self.radius - arm], dim=-1)
+        return [ring, east, west, north, south]
 
     def segment_id(self, pos: torch.Tensor) -> torch.Tensor:
         _, _, _, segment = self._centerline_from_pos(pos, return_segment=True)

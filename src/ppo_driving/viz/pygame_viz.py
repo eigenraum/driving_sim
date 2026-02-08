@@ -32,6 +32,9 @@ class PygameRenderer:
         show_inactive: bool = False,
         highlight_collision: bool = True,
         highlight_offroad: bool = True,
+        show_centerline: bool = False,
+        centerline_samples: int = 200,
+        highlight_actor: int | None = None,
     ) -> None:
         pygame.init()
         self.road_map = road_map
@@ -57,6 +60,9 @@ class PygameRenderer:
         self.show_inactive = show_inactive
         self.highlight_collision = highlight_collision
         self.highlight_offroad = highlight_offroad
+        self.show_centerline = show_centerline
+        self.centerline_samples = max(10, int(centerline_samples))
+        self.highlight_actor = highlight_actor
         self._trail_history: dict[int, list[tuple[float, float]]] = {}
 
         self.center, self.scale = self._infer_view()
@@ -287,6 +293,8 @@ class PygameRenderer:
                 )
         else:
             pass
+        if self.show_centerline:
+            self._draw_centerline()
         if self.show_axes:
             axis_color = (80, 80, 80)
             extent = 1e3
@@ -304,6 +312,15 @@ class PygameRenderer:
                 self.world_to_screen(0.0, extent),
                 1,
             )
+
+    def _draw_centerline(self) -> None:
+        color = (120, 180, 120)
+        for path in self.road_map.centerline_paths(self.centerline_samples):
+            if path.numel() == 0:
+                continue
+            points = [self.world_to_screen(float(x), float(y)) for x, y in path.tolist()]
+            if len(points) >= 2:
+                pygame.draw.lines(self.screen, color, False, points, 1)
 
     def _draw_vehicle(
         self,
@@ -407,6 +424,8 @@ class PygameRenderer:
             if not bool(active[i]) and not self.show_inactive:
                 continue
             color = (0, 180, 255) if bool(active[i]) else (80, 80, 80)
+            if self.highlight_actor is not None and i == self.highlight_actor:
+                color = (240, 240, 0)
             if self.highlight_offroad and offroad is not None and offroad[i]:
                 color = (255, 165, 0)
             if self.highlight_collision and collision is not None and collision[i]:
