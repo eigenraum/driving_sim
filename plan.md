@@ -1,6 +1,18 @@
 # Plan
 
 ## Recently Implemented Ideas
+- Fixed StraightMap centerline generation to avoid roundabout geometry leakage.
+- Added roundabout centerline paths for visualization and export.
+- Added map centerline CSV export for quick geometry inspection.
+- Added pygame centerline overlay rendering.
+- Added per-step action CSV export with actor selection.
+- Added per-step state CSV export with actor selection.
+- Added per-step reward CSV export with auto header and info columns.
+- Added stop-on-offroad/collision/nan flags for CLI runs.
+- Added max-runtime guard to abort long-running CLI sessions.
+- Added brake policy baseline with configurable deceleration.
+- Added epsilon-random policy wrapper with optional seeding.
+- Added tests for brake and epsilon policy wrappers.
 - Added a random policy baseline and noise wrapper for policies.
 - Added policy noise seeding for reproducible stochastic actions.
 - Added CLI overrides for accel/steer/speed limits.

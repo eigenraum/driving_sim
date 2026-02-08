@@ -41,6 +41,19 @@ class ConstantSpeedPolicy(BasePolicy):
         return Action(accel=accel, steer=steer)
 
 
+class BrakePolicy(BasePolicy):
+    def __init__(self, brake_accel: float = -3.0) -> None:
+        self.brake_accel = -abs(float(brake_accel))
+
+    def act(self, obs: torch.Tensor, state: VehicleState) -> Action:
+        accel = torch.full_like(state.speed, self.brake_accel)
+        steer = torch.zeros_like(state.speed)
+
+        accel = torch.where(state.active, accel, torch.zeros_like(accel))
+        steer = torch.where(state.active, steer, torch.zeros_like(steer))
+        return Action(accel=accel, steer=steer)
+
+
 class RandomPolicy(BasePolicy):
     def __init__(
         self,
@@ -59,6 +72,36 @@ class RandomPolicy(BasePolicy):
 
         accel = torch.where(state.active, accel, torch.zeros_like(accel))
         steer = torch.where(state.active, steer, torch.zeros_like(steer))
+        return Action(accel=accel, steer=steer)
+
+
+class EpsilonRandomPolicyWrapper(BasePolicy):
+    def __init__(
+        self,
+        base: BasePolicy,
+        limits: VehicleLimits,
+        epsilon: float = 0.0,
+        generator: torch.Generator | None = None,
+    ) -> None:
+        self.base = base
+        self.epsilon = float(epsilon)
+        self.generator = generator
+        self.random_policy = RandomPolicy(limits, generator=generator)
+
+    def act(self, obs: torch.Tensor, state: VehicleState) -> Action:
+        if self.epsilon <= 0.0:
+            return self.base.act(obs, state)
+        if self.epsilon >= 1.0:
+            return self.random_policy.act(obs, state)
+
+        base_action = self.base.act(obs, state)
+        random_action = self.random_policy.act(obs, state)
+        mask = (
+            torch.rand(state.speed.shape, device=state.speed.device, generator=self.generator)
+            < self.epsilon
+        )
+        accel = torch.where(mask, random_action.accel, base_action.accel)
+        steer = torch.where(mask, random_action.steer, base_action.steer)
         return Action(accel=accel, steer=steer)
 
 

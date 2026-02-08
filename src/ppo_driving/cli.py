@@ -18,7 +18,9 @@ from ppo_driving.core.config_loader import apply_config, load_yaml_config
 from ppo_driving.core.initialization import random_state
 from ppo_driving.core.maps import BaseMap, CircleMap, OvalMap, RoundaboutMap, StraightMap
 from ppo_driving.core.policy import (
+    BrakePolicy,
     ConstantSpeedPolicy,
+    EpsilonRandomPolicyWrapper,
     LaneKeepPolicy,
     NoisyPolicyWrapper,
     RandomPolicy,
@@ -379,27 +381,52 @@ def run_steps(
     obs_summary: ObsSummary | None,
     trajectory_writer: csv.writer | None,
     trajectory_actor: int | None,
+    action_writer: csv.writer | None,
+    state_writer: csv.writer | None,
+    reward_writer: csv.writer | None,
+    reward_keys: list[str],
+    reward_header_written: list[bool] | None,
     render_snapshot_dir: Path | None,
     text_snapshot_dir: Path | None,
     include_breakdown: bool,
     reset_stats: ResetStats | None,
     metrics_writer: csv.writer | None,
+    start_time: float,
+    max_runtime_seconds: float | None,
 ) -> tuple[VehicleState, bool, int, SummaryStats | None, str | None]:
     legend_shown = False
     last_text = None
+    if reward_header_written is None:
+        reward_header_written = [True]
+
+    def _actor_list(actor: int | None, num: int) -> list[int]:
+        if actor is None:
+            return list(range(num))
+        if 0 <= actor < num:
+            return [actor]
+        return []
+
     for k in range(steps):
+        if max_runtime_seconds is not None and (time.time() - start_time) >= max_runtime_seconds:
+            print("Stopping: max runtime reached.")
+            return state, False, episode_steps, stats, last_text
         result = sim.step(state)
         state = result.state
-        if args.check_nan:
-            if not torch.isfinite(state.pos).all() or not torch.isfinite(state.heading).all():
-                raise ValueError("Non-finite values detected in state.")
-            if not torch.isfinite(state.speed).all():
-                raise ValueError("Non-finite values detected in state speed.")
-            if (
+        if args.check_nan or args.stop_on_nan:
+            non_finite_state = (
+                not torch.isfinite(state.pos).all()
+                or not torch.isfinite(state.heading).all()
+                or not torch.isfinite(state.speed).all()
+            )
+            non_finite_action = (
                 not torch.isfinite(result.action.accel).all()
                 or not torch.isfinite(result.action.steer).all()
-            ):
-                raise ValueError("Non-finite values detected in action.")
+            )
+            if non_finite_state or non_finite_action:
+                if args.check_nan:
+                    raise ValueError("Non-finite values detected in state/action.")
+                print("Stopping: non-finite values detected.")
+                return state, False, episode_steps, stats, last_text
         if stats is not None:
             _summary_update(stats, result, state, include_breakdown)
         render_now = renderer is not None and (args.render_every <= 1 or k % args.render_every == 0)
@@ -563,6 +590,50 @@ def run_steps(
                     float(result.info["collision"][0, actor].item()),
                 ]
                 trajectory_writer.writerow(row)
+        if action_writer is not None and (args.action_every <= 1 or k % args.action_every == 0):
+            for actor in _actor_list(args.action_actor, state.pos.shape[1]):
+                row = [
+                    k,
+                    episode_steps,
+                    actor,
+                    float(result.action.accel[0, actor].item()),
+                    float(result.action.steer[0, actor].item()),
+                    bool(state.active[0, actor].item()),
+                ]
+                action_writer.writerow(row)
+        if state_writer is not None and (args.state_every <= 1 or k % args.state_every == 0):
+            for actor in _actor_list(args.state_actor, state.pos.shape[1]):
+                row = [
+                    k,
+                    episode_steps,
+                    actor,
+                    float(state.pos[0, actor, 0].item()),
+                    float(state.pos[0, actor, 1].item()),
+                    float(state.heading[0, actor].item()),
+                    float(state.speed[0, actor].item()),
+                    bool(state.active[0, actor].item()),
+                ]
+                state_writer.writerow(row)
+        if reward_writer is not None and (args.reward_every <= 1 or k % args.reward_every == 0):
+            if not reward_keys:
+                reward_keys.extend(sorted(result.info.keys()))
+                if not reward_header_written[0]:
+                    reward_writer.writerow(
+                        ["step", "episode_step", "actor", "reward", *reward_keys]
+                    )
+                    reward_header_written[0] = True
+
+            def info_value(val: torch.Tensor, actor: int) -> float:
+                if val.ndim == 0:
+                    return float(val.item())
+                if val.ndim == 1:
+                    return float(val[0].item())
+                return float(val[0, actor].item())
+
+            for actor in _actor_list(None, state.pos.shape[1]):
+                row = [k, episode_steps, actor, float(result.reward[0, actor].item())]
+                row.extend(info_value(result.info[key], actor) for key in reward_keys)
+                reward_writer.writerow(row)
         if metrics_writer is not None and (args.metrics_every <= 1 or k % args.metrics_every == 0):
             offroad = float(result.info["offroad"].float().mean().item())
             collision = float(result.info["collision"].float().mean().item())
@@ -591,6 +662,12 @@ def run_steps(
         episode_steps += 1
         offroad_mask = result.info["offroad"].bool()
         collision_mask = result.info["collision"].bool()
+        if args.stop_on_offroad and bool(offroad_mask.any().item()):
+            print("Stopping: offroad detected.")
+            return state, False, episode_steps, stats, last_text
+        if args.stop_on_collision and bool(collision_mask.any().item()):
+            print("Stopping: collision detected.")
+            return state, False, episode_steps, stats, last_text
         reset_mask = torch.zeros_like(offroad_mask)
         if args.reset_on_offroad:
             reset_mask = reset_mask | offroad_mask
@@ -627,6 +704,12 @@ def interactive_loop(
     build_session,
     dump_handle: TextIO | None,
     dump_obs_handle: TextIO | None,
+    action_writer: csv.writer | None,
+    state_writer: csv.writer | None,
+    reward_writer: csv.writer | None,
+    reward_keys: list[str],
+    reward_header_written: list[bool] | None,
+    metrics_writer: csv.writer | None,
 ) -> None:
     print(
         "Interactive CLI. Commands: step [n], run [n], reset, stats, probe, seed <n>, "
@@ -704,7 +787,7 @@ def interactive_loop(
             continue
         if cmd == "policy":
             if len(parts) < 2:
-                print("Usage: policy <constant|yield|lane-keep>")
+                print("Usage: policy <constant|yield|lane-keep|random|brake>")
                 continue
             name = parts[1]
             try:
@@ -772,10 +855,17 @@ def interactive_loop(
                 None,
                 None,
                 None,
+                action_writer,
+                state_writer,
+                reward_writer,
+                reward_keys,
+                reward_header_written,
                 None,
                 None,
                 False,
                 None,
+                metrics_writer,
+                time.time(),
                 None,
             )
             step_counter += arg
@@ -814,6 +904,9 @@ def main() -> None:
     parser.add_argument("--render-zoom", type=float, default=1.0)
     parser.add_argument("--render-follow", action="store_true")
     parser.add_argument("--render-follow-actor", type=int, default=None)
+    parser.add_argument("--render-centerline", action="store_true")
+    parser.add_argument("--render-centerline-samples", type=int, default=200)
+    parser.add_argument("--render-highlight-actor", type=int, default=None)
     parser.add_argument("--render-trails", action="store_true")
     parser.add_argument("--render-trail-length", type=int, default=60)
     parser.add_argument("--render-trail-actor", type=int, default=None)
@@ -866,6 +959,10 @@ def main() -> None:
     parser.add_argument("--auto-reset", action="store_true")
     parser.add_argument("--no-reset-on-offroad", dest="reset_on_offroad", action="store_false")
     parser.add_argument("--no-reset-on-collision", dest="reset_on_collision", action="store_false")
+    parser.add_argument("--stop-on-offroad", action="store_true")
+    parser.add_argument("--stop-on-collision", action="store_true")
+    parser.add_argument("--stop-on-nan", action="store_true")
+    parser.add_argument("--max-runtime-seconds", type=float, default=0.0)
     parser.add_argument("--active-vehicles", type=int, default=None)
     parser.add_argument("--max-episode-steps", type=int, default=0)
     parser.add_argument("--obs-stats", action="store_true")
@@ -880,6 +977,14 @@ def main() -> None:
     parser.add_argument("--trajectory-csv", default=None)
     parser.add_argument("--trajectory-every", type=int, default=1)
     parser.add_argument("--trajectory-actor", type=int, default=None)
+    parser.add_argument("--action-csv", default=None)
+    parser.add_argument("--action-every", type=int, default=1)
+    parser.add_argument("--action-actor", type=int, default=None)
+    parser.add_argument("--state-csv", default=None)
+    parser.add_argument("--state-every", type=int, default=1)
+    parser.add_argument("--state-actor", type=int, default=None)
+    parser.add_argument("--reward-csv", default=None)
+    parser.add_argument("--reward-every", type=int, default=1)
     parser.add_argument("--metrics-csv", default=None)
     parser.add_argument("--metrics-every", type=int, default=1)
     parser.add_argument("--action-stats", action="store_true")
@@ -890,12 +995,17 @@ def main() -> None:
     parser.add_argument("--load-state", default=None)
     parser.add_argument("--save-state", default=None)
     parser.add_argument(
-        "--policy", default="constant", choices=["constant", "yield", "lane-keep", "random"]
+        "--policy",
+        default="constant",
+        choices=["constant", "yield", "lane-keep", "random", "brake"],
     )
     parser.add_argument("--policy-noise-accel-std", type=float, default=0.0)
     parser.add_argument("--policy-noise-steer-std", type=float, default=0.0)
     parser.add_argument("--policy-noise-seed", type=int, default=None)
     parser.add_argument("--policy-seed", type=int, default=None)
+    parser.add_argument("--policy-epsilon", type=float, default=0.0)
+    parser.add_argument("--policy-epsilon-seed", type=int, default=None)
+    parser.add_argument("--policy-brake-accel", type=float, default=-3.0)
     parser.add_argument("--yield-time", type=float, default=None)
     parser.add_argument("--yield-distance", type=float, default=None)
     parser.add_argument(
@@ -903,6 +1013,7 @@ def main() -> None:
     )
     parser.add_argument("--map-info", action="store_true")
     parser.add_argument("--map-bounds", action="store_true")
+    parser.add_argument("--map-centerline-csv", default=None)
     parser.add_argument("--target-speed", type=float, default=8.0)
     parser.add_argument(
         "--reward-mode",
@@ -934,9 +1045,15 @@ def main() -> None:
     args.render_snapshot_every = max(1, int(args.render_snapshot_every))
     args.text_snapshot_every = max(1, int(args.text_snapshot_every))
     args.trajectory_every = max(1, int(args.trajectory_every))
+    args.action_every = max(1, int(args.action_every))
+    args.state_every = max(1, int(args.state_every))
+    args.reward_every = max(1, int(args.reward_every))
     args.metrics_every = max(1, int(args.metrics_every))
     args.action_stats_every = max(1, int(args.action_stats_every))
     args.step_sleep = max(0.0, float(args.step_sleep))
+    args.policy_epsilon = max(0.0, min(1.0, float(args.policy_epsilon)))
+    if args.max_runtime_seconds <= 0:
+        args.max_runtime_seconds = None
     if args.reward_breakdown_json:
         args.reward_breakdown = True
     if args.reset_stats_json:
@@ -999,6 +1116,10 @@ def main() -> None:
     if args.policy_noise_seed is not None:
         noise_generator = torch.Generator(device=config.device)
         noise_generator.manual_seed(args.policy_noise_seed)
+    epsilon_generator = policy_generator
+    if args.policy_epsilon_seed is not None:
+        epsilon_generator = torch.Generator(device=config.device)
+        epsilon_generator.manual_seed(args.policy_epsilon_seed)
 
     if args.text_follow_actor is not None:
         args.text_follow = True
@@ -1015,6 +1136,12 @@ def main() -> None:
         render_follow_actor = args.render_follow_actor
         if render_follow_actor is None:
             render_follow_actor = args.obs_actor if args.obs_actor is not None else 0
+    highlight_actor = args.render_highlight_actor
+    if highlight_actor is None:
+        if args.render_obs and args.obs_actor is not None:
+            highlight_actor = args.obs_actor
+        elif render_follow_actor is not None:
+            highlight_actor = render_follow_actor
 
     def make_policy(road_map: BaseMap, name: str):
         if name == "yield":
@@ -1030,8 +1157,17 @@ def main() -> None:
             policy = ConstantSpeedPolicy(road_map, target_speed=args.target_speed)
         elif name == "random":
             policy = RandomPolicy(config.limits, generator=policy_generator)
+        elif name == "brake":
+            policy = BrakePolicy(brake_accel=args.policy_brake_accel)
         else:
             raise ValueError(f"Unknown policy: {name}")
+        if args.policy_epsilon > 0.0:
+            policy = EpsilonRandomPolicyWrapper(
+                policy,
+                config.limits,
+                epsilon=args.policy_epsilon,
+                generator=epsilon_generator,
+            )
         if args.policy_noise_accel_std > 0.0 or args.policy_noise_steer_std > 0.0:
             policy = NoisyPolicyWrapper(
                 policy,
@@ -1073,6 +1209,9 @@ def main() -> None:
             show_inactive=args.render_inactive,
             highlight_collision=args.render_highlight_collision,
             highlight_offroad=args.render_highlight_offroad,
+            show_centerline=args.render_centerline,
+            centerline_samples=args.render_centerline_samples,
+            highlight_actor=highlight_actor,
         )
 
     def make_text_renderer(road_map: BaseMap) -> TextRenderer | None:
@@ -1133,12 +1272,19 @@ def main() -> None:
             text_renderer=text_renderer,
         )
 
-    if args.map_info or args.map_bounds:
+    if args.map_info or args.map_bounds or args.map_centerline_csv:
         road_map = build_map(args.map, config)
         if args.map_info:
             _print_map_info(road_map)
         if args.map_bounds:
             _print_map_bounds(road_map)
+        if args.map_centerline_csv:
+            with open(args.map_centerline_csv, "w", encoding="utf-8", newline="") as handle:
+                writer = csv.writer(handle)
+                writer.writerow(["path", "index", "x", "y"])
+                for path_idx, path in enumerate(road_map.centerline_paths()):
+                    for idx, (x, y) in enumerate(path.tolist()):
+                        writer.writerow([path_idx, idx, x, y])
         return
 
     dump_handle = None
@@ -1191,6 +1337,33 @@ def main() -> None:
                     "active_count",
                 ]
             )
+    action_writer = None
+    if args.action_csv:
+        action_handle = stack.enter_context(
+            open(args.action_csv, "a", encoding="utf-8", newline="")  # noqa: SIM115
+        )
+        action_writer = csv.writer(action_handle)
+        if action_handle.tell() == 0:
+            action_writer.writerow(["step", "episode_step", "actor", "accel", "steer", "active"])
+    state_writer = None
+    if args.state_csv:
+        state_handle = stack.enter_context(
+            open(args.state_csv, "a", encoding="utf-8", newline="")  # noqa: SIM115
+        )
+        state_writer = csv.writer(state_handle)
+        if state_handle.tell() == 0:
+            state_writer.writerow(
+                ["step", "episode_step", "actor", "x", "y", "heading", "speed", "active"]
+            )
+    reward_writer = None
+    reward_keys: list[str] = []
+    reward_header_written: list[bool] | None = None
+    if args.reward_csv:
+        reward_handle = stack.enter_context(
+            open(args.reward_csv, "a", encoding="utf-8", newline="")  # noqa: SIM115
+        )
+        reward_writer = csv.writer(reward_handle)
+        reward_header_written = [reward_handle.tell() != 0]
 
     render_snapshot_dir = None
     if args.render_snapshot_dir:
@@ -1221,6 +1394,12 @@ def main() -> None:
                 build_session,
                 dump_handle,
                 dump_obs_handle,
+                action_writer,
+                state_writer,
+                reward_writer,
+                reward_keys,
+                reward_header_written,
+                metrics_writer,
             )
         finally:
             if session.renderer is not None:
@@ -1230,6 +1409,7 @@ def main() -> None:
 
     stats = SummaryStats() if args.summary or args.summary_json else None
     final_state = session.state
+    start_time = time.time()
     try:
         final_state, ok, _, stats, last_text = run_steps(
             session.sim,
@@ -1246,11 +1426,18 @@ def main() -> None:
             obs_summary,
             trajectory_writer,
             args.trajectory_actor,
+            action_writer,
+            state_writer,
+            reward_writer,
+            reward_keys,
+            reward_header_written,
             render_snapshot_dir,
             text_snapshot_dir,
             include_breakdown,
             reset_stats,
             metrics_writer,
+            start_time,
+            args.max_runtime_seconds,
         )
         if session.renderer is not None and args.render_snapshot:
             session.renderer.save_frame(args.render_snapshot)
