@@ -481,6 +481,7 @@ class RoundaboutMap(BaseMap):
             ) - (self.arm_width * 0.4)
         normal = torch.stack([-torch.sin(heading), torch.cos(heading)], dim=-1)
         pos = pos + normal * lateral.unsqueeze(-1)
+        heading = self.lane_heading(pos)
         heading = (
             heading
             + torch.randn((batch_size, num_vehicles), device=device, generator=generator) * 0.05
@@ -566,7 +567,10 @@ class RoundaboutMap(BaseMap):
     ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         segment_id = self.segment_id(state.pos)
         ring = segment_id == 0
-        entry = segment_id != 0
+        lane_dir = self.lane_direction(state.pos)
+        to_center = -state.pos
+        inbound = (lane_dir * to_center).sum(dim=-1) > 0
+        entry = (segment_id != 0) & inbound
 
         s_coord = self.s_coordinate(state.pos)
         merge_s = self.merge_s(segment_id)
@@ -611,23 +615,39 @@ class RoundaboutMap(BaseMap):
 
         x_east = torch.clamp(x, self.radius, self.radius + self.arm_length)
         dist_east = torch.sqrt((x - x_east) ** 2 + (y - lane_center_y) ** 2)
-        s_east = self.radius + self.arm_length - x_east
-        heading_east = torch.full_like(x, math.pi)
+        inbound_east = lane_center_y >= 0
+        s_east_in = self.radius + self.arm_length - x_east
+        s_east_out = x_east - self.radius
+        s_east = torch.where(inbound_east, s_east_in, s_east_out)
+        heading_east = torch.where(inbound_east, torch.full_like(x, math.pi), torch.zeros_like(x))
 
         x_west = torch.clamp(x, -self.radius - self.arm_length, -self.radius)
         dist_west = torch.sqrt((x - x_west) ** 2 + (y - lane_center_y) ** 2)
-        s_west = x_west + self.radius + self.arm_length
-        heading_west = torch.zeros_like(x)
+        inbound_west = lane_center_y <= 0
+        s_west_in = x_west + self.radius + self.arm_length
+        s_west_out = -self.radius - x_west
+        s_west = torch.where(inbound_west, s_west_in, s_west_out)
+        heading_west = torch.where(inbound_west, torch.zeros_like(x), torch.full_like(x, math.pi))
 
         y_north = torch.clamp(y, self.radius, self.radius + self.arm_length)
         dist_north = torch.sqrt((x - lane_center_x) ** 2 + (y - y_north) ** 2)
-        s_north = self.radius + self.arm_length - y_north
-        heading_north = torch.full_like(x, -math.pi / 2.0)
+        inbound_north = lane_center_x <= 0
+        s_north_in = self.radius + self.arm_length - y_north
+        s_north_out = y_north - self.radius
+        s_north = torch.where(inbound_north, s_north_in, s_north_out)
+        heading_north = torch.where(
+            inbound_north, torch.full_like(x, -math.pi / 2.0), torch.full_like(x, math.pi / 2.0)
+        )
 
         y_south = torch.clamp(y, -self.radius - self.arm_length, -self.radius)
         dist_south = torch.sqrt((x - lane_center_x) ** 2 + (y - y_south) ** 2)
-        s_south = y_south + self.radius + self.arm_length
-        heading_south = torch.full_like(x, math.pi / 2.0)
+        inbound_south = lane_center_x >= 0
+        s_south_in = y_south + self.radius + self.arm_length
+        s_south_out = -self.radius - y_south
+        s_south = torch.where(inbound_south, s_south_in, s_south_out)
+        heading_south = torch.where(
+            inbound_south, torch.full_like(x, math.pi / 2.0), torch.full_like(x, -math.pi / 2.0)
+        )
 
         dist_stack = torch.stack([dist_ring, dist_east, dist_north, dist_west, dist_south], dim=-1)
         idx = torch.argmin(dist_stack, dim=-1)

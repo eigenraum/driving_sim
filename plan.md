@@ -1,5 +1,10 @@
 # Plan
 
+## Recently Implemented Ideas
+- Implemented bidirectional entry/exit lanes on roundabout arms (per-lane headings + s-coordinates + entry detection).
+- Added a text-mode live renderer for training runs to debug headless/terminal sessions.
+- Added roundabout boundary ray intersections so observations stop at arms and ring.
+
 ## Previous Tasks (Completed)
 - Implemented Chapter 3 simulator core with kinematic bicycle model, vectorized batched simulation, and modular components.
 - Added simple maps (straight and circle) and pygame visualization.

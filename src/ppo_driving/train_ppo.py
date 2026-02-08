@@ -17,6 +17,7 @@ from ppo_driving.rl.ppo import ActorCritic, PPOConfig
 from ppo_driving.rl.tracking import ExperimentLogger, config_to_dict
 from ppo_driving.rl.trainer import PPOTrainer
 from ppo_driving.viz.pygame_viz import PygameRenderer
+from ppo_driving.viz.text_viz import TextRenderer
 
 
 def build_map(name: str, config: SimulationConfig) -> BaseMap:
@@ -65,6 +66,10 @@ def _live_render_loop(
     render_obs: bool,
     obs_actor: int | None,
     fps: int,
+    render_text: bool,
+    text_width: int,
+    text_height: int,
+    text_no_clear: bool,
 ) -> None:
     checkpoint_path = Path(checkpoint_dir) / "checkpoint_last.pt"
     last_mtime: float | None = None
@@ -135,13 +140,18 @@ def _live_render_loop(
         if render_obs and obs_actor is None:
             obs_actor = 0
 
-        renderer = PygameRenderer(
-            road_map,
-            fps=fps,
-            show_observation=render_obs,
-            obs_actor=obs_actor,
-            ray_config=sim_cfg.ray_observation if sim_cfg.observation_type == "ray" else None,
-        )
+        renderer = None
+        text_renderer = None
+        if render_text:
+            text_renderer = TextRenderer(road_map, width=text_width, height=text_height)
+        else:
+            renderer = PygameRenderer(
+                road_map,
+                fps=fps,
+                show_observation=render_obs,
+                obs_actor=obs_actor,
+                ray_config=sim_cfg.ray_observation if sim_cfg.observation_type == "ray" else None,
+            )
 
         limits = sim_cfg.limits
         accel_scale = 0.5 * (limits.max_accel - limits.min_accel)
@@ -165,11 +175,15 @@ def _live_render_loop(
             state = step.state
             if step.done.any():
                 state = env.reset_done(state, step.done)
-            if not renderer.render(state, obs=obs):
+            if renderer is not None and not renderer.render(state, obs=obs):
                 renderer.close()
                 return
+            if text_renderer is not None:
+                text = text_renderer.render(state, actor=obs_actor, clear=not text_no_clear)
+                print(text, flush=True)
 
-        renderer.close()
+        if renderer is not None:
+            renderer.close()
 
 
 def main() -> None:
@@ -224,6 +238,10 @@ def main() -> None:
     parser.add_argument("--live-render-obs", action="store_true")
     parser.add_argument("--live-render-obs-actor", type=int, default=None)
     parser.add_argument("--live-render-fps", type=int, default=30)
+    parser.add_argument("--live-render-text", action="store_true")
+    parser.add_argument("--live-render-text-width", type=int, default=80)
+    parser.add_argument("--live-render-text-height", type=int, default=40)
+    parser.add_argument("--live-render-text-no-clear", action="store_true")
 
     defaults = {action.dest: action.default for action in parser._actions}
     args = parser.parse_args()
@@ -343,6 +361,10 @@ def main() -> None:
                 args.live_render_obs,
                 args.live_render_obs_actor,
                 args.live_render_fps,
+                args.live_render_text,
+                args.live_render_text_width,
+                args.live_render_text_height,
+                args.live_render_text_no_clear,
             ),
         )
         render_process.start()
