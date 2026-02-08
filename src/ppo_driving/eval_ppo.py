@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 import torch
@@ -68,8 +69,12 @@ def main() -> None:
     parser.add_argument("--text-centerline", action="store_true")
     parser.add_argument("--text-centerline-eps", type=float, default=0.25)
     parser.add_argument("--text-every", type=int, default=1)
+    parser.add_argument("--text-follow", action="store_true")
+    parser.add_argument("--text-follow-actor", type=int, default=None)
+    parser.add_argument("--text-follow-margin", type=float, default=20.0)
     parser.add_argument("--summary", action="store_true")
     parser.add_argument("--no-summary", dest="summary", action="store_false")
+    parser.add_argument("--summary-json", default=None)
     parser.set_defaults(summary=True)
 
     defaults = {action.dest: action.default for action in parser._actions}
@@ -125,6 +130,14 @@ def main() -> None:
     accel_bias = 0.5 * (limits.max_accel + limits.min_accel)
     steer_scale = limits.max_steer
 
+    if args.text_follow_actor is not None:
+        args.text_follow = True
+    follow_actor = None
+    if args.text_follow:
+        follow_actor = args.text_follow_actor
+        if follow_actor is None:
+            follow_actor = args.obs_actor if args.obs_actor is not None else 0
+
     renderer = None
     if args.render:
         if args.render_obs and args.obs_actor is None:
@@ -145,6 +158,8 @@ def main() -> None:
             height=args.text_height,
             show_centerline=args.text_centerline,
             centerline_eps=args.text_centerline_eps,
+            follow_actor=follow_actor,
+            follow_margin=args.text_follow_margin,
         )
 
     total_reward = 0.0
@@ -173,27 +188,45 @@ def main() -> None:
         total_steps += 1
         if step.done.any():
             state = env.reset_done(state, step.done)
-        if renderer is not None and not renderer.render(state, obs=obs):
+        if renderer is not None and not renderer.render(
+            state,
+            obs=obs,
+            collision_mask=step.info["collision"],
+            offroad_mask=step.info["offroad"],
+        ):
             break
         if text_renderer is not None and (args.text_every <= 1 or step_idx % args.text_every == 0):
-            text = text_renderer.render(state, actor=args.obs_actor, clear=not args.text_no_clear)
+            text = text_renderer.render(
+                state,
+                actor=args.obs_actor,
+                clear=not args.text_no_clear,
+                collision_mask=step.info["collision"],
+                offroad_mask=step.info["offroad"],
+            )
             print(text, flush=True)
 
     if renderer is not None:
         renderer.close()
 
-    if args.summary and total_steps > 0:
-        mean_reward = total_reward / total_steps
-        offroad_rate = total_offroad / total_steps
-        collision_rate = total_collision / total_steps
-        done_rate = total_done / total_steps
-        print(
-            "summary",
-            f"mean_reward={mean_reward:.3f}",
-            f"offroad_rate={offroad_rate:.3f}",
-            f"collision_rate={collision_rate:.3f}",
-            f"done_rate={done_rate:.3f}",
-        )
+    if total_steps > 0:
+        summary = {
+            "mean_reward": total_reward / total_steps,
+            "offroad_rate": total_offroad / total_steps,
+            "collision_rate": total_collision / total_steps,
+            "done_rate": total_done / total_steps,
+            "steps": total_steps,
+        }
+        if args.summary:
+            print(
+                "summary",
+                f"mean_reward={summary['mean_reward']:.3f}",
+                f"offroad_rate={summary['offroad_rate']:.3f}",
+                f"collision_rate={summary['collision_rate']:.3f}",
+                f"done_rate={summary['done_rate']:.3f}",
+            )
+        if args.summary_json:
+            with open(args.summary_json, "w", encoding="utf-8") as handle:
+                json.dump(summary, handle, indent=2)
 
 
 if __name__ == "__main__":

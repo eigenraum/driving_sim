@@ -17,6 +17,8 @@ class TextRenderer:
         boundary_eps: float = 0.6,
         show_centerline: bool = False,
         centerline_eps: float = 0.25,
+        follow_actor: int | None = None,
+        follow_margin: float = 20.0,
     ) -> None:
         self.road_map = road_map
         self.width = max(10, int(width))
@@ -24,6 +26,8 @@ class TextRenderer:
         self.boundary_eps = boundary_eps
         self.show_centerline = show_centerline
         self.centerline_eps = centerline_eps
+        self.follow_actor = follow_actor
+        self.follow_margin = float(follow_margin)
         self.bounds = self._infer_bounds()
 
     def _infer_bounds(self) -> tuple[float, float, float, float]:
@@ -55,14 +59,36 @@ class TextRenderer:
             return "<"
         return "v"
 
+    def _bounds_for_state(
+        self, state: VehicleState, actor: int | None
+    ) -> tuple[float, float, float, float]:
+        if actor is None:
+            return self.bounds
+        if state.pos.ndim != 3:
+            return self.bounds
+        if actor < 0 or actor >= state.pos.shape[1]:
+            return self.bounds
+        active = state.active[0, actor].detach().cpu()
+        if not bool(active):
+            return self.bounds
+        pos = state.pos[0, actor].detach().cpu()
+        margin = max(self.follow_margin, 1.0)
+        x = float(pos[0])
+        y = float(pos[1])
+        return x - margin, x + margin, y - margin, y + margin
+
     def render(
         self,
         state: VehicleState,
         actor: int | None = None,
         clear: bool = True,
         header: str | None = None,
+        collision_mask: torch.Tensor | None = None,
+        offroad_mask: torch.Tensor | None = None,
     ) -> str:
-        min_x, max_x, min_y, max_y = self.bounds
+        actor_focus = self.follow_actor if self.follow_actor is not None else actor
+        actor_highlight = actor if actor is not None else self.follow_actor
+        min_x, max_x, min_y, max_y = self._bounds_for_state(state, actor_focus)
         xs = torch.linspace(min_x, max_x, self.width)
         ys = torch.linspace(max_y, min_y, self.height)
         grid_y, grid_x = torch.meshgrid(ys, xs, indexing="ij")
@@ -93,6 +119,12 @@ class TextRenderer:
         pos_state = state.pos[0].detach().cpu()
         heading_state = state.heading[0].detach().cpu()
         active = state.active[0].detach().cpu()
+        collision_list = None
+        if collision_mask is not None:
+            collision_list = collision_mask[0].detach().cpu().bool().tolist()
+        offroad_list = None
+        if offroad_mask is not None:
+            offroad_list = offroad_mask[0].detach().cpu().bool().tolist()
 
         for i in range(pos_state.shape[0]):
             if not bool(active[i]):
@@ -105,9 +137,13 @@ class TextRenderer:
             row = max(0, min(self.height - 1, row))
             glyph = (
                 "A"
-                if actor is not None and i == actor
+                if actor_highlight is not None and i == actor_highlight
                 else self._heading_glyph(float(heading_state[i]))
             )
+            if offroad_list is not None and offroad_list[i]:
+                glyph = "!"
+            if collision_list is not None and collision_list[i]:
+                glyph = "X"
             grid[row][col] = glyph
 
         lines = ["".join(row) for row in grid]

@@ -71,6 +71,8 @@ def _live_render_loop(
     text_height: int,
     text_no_clear: bool,
     text_every: int,
+    text_follow_actor: int | None,
+    text_follow_margin: float,
 ) -> None:
     checkpoint_path = Path(checkpoint_dir) / "checkpoint_last.pt"
     last_mtime: float | None = None
@@ -144,7 +146,13 @@ def _live_render_loop(
         renderer = None
         text_renderer = None
         if render_text:
-            text_renderer = TextRenderer(road_map, width=text_width, height=text_height)
+            text_renderer = TextRenderer(
+                road_map,
+                width=text_width,
+                height=text_height,
+                follow_actor=text_follow_actor,
+                follow_margin=text_follow_margin,
+            )
         else:
             renderer = PygameRenderer(
                 road_map,
@@ -176,7 +184,12 @@ def _live_render_loop(
             state = step.state
             if step.done.any():
                 state = env.reset_done(state, step.done)
-            if renderer is not None and not renderer.render(state, obs=obs):
+            if renderer is not None and not renderer.render(
+                state,
+                obs=obs,
+                collision_mask=step.info["collision"],
+                offroad_mask=step.info["offroad"],
+            ):
                 renderer.close()
                 return
             if text_renderer is not None and (text_every <= 1 or step_idx % text_every == 0):
@@ -187,7 +200,12 @@ def _live_render_loop(
                     f"offroad={offroad:.2f} collision={collision:.2f}"
                 )
                 text = text_renderer.render(
-                    state, actor=obs_actor, clear=not text_no_clear, header=header
+                    state,
+                    actor=obs_actor,
+                    clear=not text_no_clear,
+                    header=header,
+                    collision_mask=step.info["collision"],
+                    offroad_mask=step.info["offroad"],
                 )
                 print(text, flush=True)
 
@@ -252,12 +270,25 @@ def main() -> None:
     parser.add_argument("--live-render-text-height", type=int, default=40)
     parser.add_argument("--live-render-text-no-clear", action="store_true")
     parser.add_argument("--live-render-text-every", type=int, default=1)
+    parser.add_argument("--live-render-text-follow", action="store_true")
+    parser.add_argument("--live-render-text-follow-actor", type=int, default=None)
+    parser.add_argument("--live-render-text-follow-margin", type=float, default=20.0)
 
     defaults = {action.dest: action.default for action in parser._actions}
     args = parser.parse_args()
 
     if args.live_render and args.no_save:
         raise ValueError("--live-render requires checkpoint saving (remove --no-save).")
+
+    if args.live_render_text_follow_actor is not None:
+        args.live_render_text_follow = True
+    live_follow_actor = None
+    if args.live_render_text_follow:
+        live_follow_actor = args.live_render_text_follow_actor
+        if live_follow_actor is None:
+            live_follow_actor = (
+                args.live_render_obs_actor if args.live_render_obs_actor is not None else 0
+            )
 
     sim_cfg = SimulationConfig()
     if args.config:
@@ -376,6 +407,8 @@ def main() -> None:
                 args.live_render_text_height,
                 args.live_render_text_no_clear,
                 args.live_render_text_every,
+                live_follow_actor,
+                args.live_render_text_follow_margin,
             ),
         )
         render_process.start()

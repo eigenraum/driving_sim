@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
+import json
 import math
 import sys
+from dataclasses import dataclass
+from typing import TextIO
 
 import torch
 
@@ -151,6 +155,50 @@ def summarize(step: int, reward: torch.Tensor, state_speed: torch.Tensor) -> str
     return f"step={step} mean_reward={r:.3f} mean_speed={v:.2f}"
 
 
+def _reset_mask(sim: Simulator, state: VehicleState, mask: torch.Tensor | None) -> VehicleState:
+    if mask is None:
+        batch_size, num_vehicles = state.pos.shape[:2]
+        return sim.reset(batch_size=batch_size, num_vehicles=num_vehicles)
+    mask = mask.bool()
+    if not mask.any():
+        return state
+    batch_size, num_vehicles = state.pos.shape[:2]
+    new_state = random_state(
+        sim.config,
+        sim.road_map,
+        sim.device,
+        sim._generator,
+        batch_size=batch_size,
+        num_vehicles=num_vehicles,
+    )
+    state.pos = torch.where(mask.unsqueeze(-1), new_state.pos, state.pos)
+    state.heading = torch.where(mask, new_state.heading, state.heading)
+    state.speed = torch.where(mask, new_state.speed, state.speed)
+    state.length = torch.where(mask, new_state.length, state.length)
+    state.width = torch.where(mask, new_state.width, state.width)
+    state.active = torch.where(mask, new_state.active, state.active)
+    state.s = None
+    if state.pref_time_gap is not None and new_state.pref_time_gap is not None:
+        state.pref_time_gap = torch.where(mask, new_state.pref_time_gap, state.pref_time_gap)
+    if state.pref_distance is not None and new_state.pref_distance is not None:
+        state.pref_distance = torch.where(mask, new_state.pref_distance, state.pref_distance)
+    if state.pref_acc_weight is not None and new_state.pref_acc_weight is not None:
+        state.pref_acc_weight = torch.where(mask, new_state.pref_acc_weight, state.pref_acc_weight)
+    return state
+
+
+@dataclass
+class InteractiveSession:
+    map_name: str
+    policy_name: str
+    scenario_name: str
+    sim: Simulator
+    road_map: BaseMap
+    state: VehicleState
+    renderer: PygameRenderer | None
+    text_renderer: TextRenderer | None
+
+
 def run_steps(
     sim: Simulator,
     state,
@@ -159,7 +207,9 @@ def run_steps(
     debug: bool,
     text_renderer: TextRenderer | None,
     args: argparse.Namespace,
-) -> tuple:
+    episode_steps: int,
+    dump_handle: TextIO | None,
+) -> tuple[VehicleState, bool, int]:
     for k in range(steps):
         result = sim.step(state)
         state = result.state
@@ -168,7 +218,13 @@ def run_steps(
             obs = None
             if renderer.show_observation:
                 obs = sim.observation_model.compute(state)
-            if not renderer.render(state, info_text=info_text, obs=obs):
+            if not renderer.render(
+                state,
+                info_text=info_text,
+                obs=obs,
+                collision_mask=result.info["collision"],
+                offroad_mask=result.info["offroad"],
+            ):
                 return state, False
         if text_renderer is not None and (args.text_every <= 1 or k % args.text_every == 0):
             header = None
@@ -194,28 +250,70 @@ def run_steps(
                 actor=args.obs_actor,
                 clear=not args.text_no_clear,
                 header=header,
+                collision_mask=result.info["collision"],
+                offroad_mask=result.info["offroad"],
             )
             print(text, flush=True)
+        if dump_handle is not None and (args.dump_every <= 1 or k % args.dump_every == 0):
+            record = {
+                "step": k,
+                "episode_step": episode_steps,
+                "pos": state.pos[0].detach().cpu().tolist(),
+                "heading": state.heading[0].detach().cpu().tolist(),
+                "speed": state.speed[0].detach().cpu().tolist(),
+                "active": state.active[0].detach().cpu().tolist(),
+                "reward": result.reward[0].detach().cpu().tolist(),
+                "offroad": result.info["offroad"][0].detach().cpu().tolist(),
+                "collision": result.info["collision"][0].detach().cpu().tolist(),
+            }
+            dump_handle.write(json.dumps(record) + "\n")
+            dump_handle.flush()
+        episode_steps += 1
+        done_mask = result.info["offroad"].bool() | result.info["collision"].bool()
+        if args.auto_reset and done_mask.any():
+            state = _reset_mask(sim, state, done_mask)
+            if bool(done_mask.all().item()):
+                episode_steps = 0
+        if args.max_episode_steps and episode_steps >= args.max_episode_steps:
+            state = _reset_mask(sim, state, None)
+            episode_steps = 0
         if debug and renderer is None:
             print(summarize(k, result.reward, state.speed))
-    return state, True
+    return state, True, episode_steps
 
 
 def interactive_loop(
-    sim: Simulator,
-    state,
-    renderer: PygameRenderer | None,
-    debug: bool,
-    text_renderer: TextRenderer | None,
+    session: InteractiveSession,
+    config: SimulationConfig,
     args: argparse.Namespace,
-    policy_factory,
-    scenario_factory,
+    make_policy,
+    build_session,
+    dump_handle: TextIO | None,
 ) -> None:
     print(
-        "Interactive CLI. Commands: step [n], run [n], reset, stats, probe, "
-        "policy <name>, scenario <name>, quit"
+        "Interactive CLI. Commands: step [n], run [n], reset, stats, probe, seed <n>, "
+        "policy <name>, scenario <name>, map <name>, quit"
     )
     step_counter = 0
+    episode_steps = 0
+
+    def make_scenario(name: str) -> VehicleState:
+        if name == "random":
+            return session.sim.reset()
+        if name not in {"merge", "four_way", "ring", "outbound"}:
+            raise ValueError(f"Unknown scenario: {name}")
+        if not isinstance(session.road_map, RoundaboutMap):
+            raise ValueError("Scenarios are only supported on roundabout maps.")
+        return _scenario_state(
+            config,
+            session.road_map,
+            name,
+            session.sim.device,
+            session.sim._generator,
+            args.batch,
+            args.vehicles,
+        )
+
     while True:
         try:
             raw = input("sim> ").strip()
@@ -231,12 +329,39 @@ def interactive_loop(
         if cmd in {"q", "quit", "exit"}:
             break
         if cmd == "reset":
-            state = sim.reset()
+            session.state = session.sim.reset()
             step_counter = 0
+            episode_steps = 0
             print("State reset.")
             continue
+        if cmd == "seed":
+            if len(parts) < 2 or not parts[1].lstrip("-").isdigit():
+                print("Usage: seed <int>")
+                continue
+            seed = int(parts[1])
+            config.seed = seed
+            session.sim._generator.manual_seed(seed)
+            print(f"Seed set to {seed}.")
+            continue
+        if cmd == "map":
+            if len(parts) < 2:
+                print("Usage: map <straight|circle|oval|roundabout>")
+                continue
+            name = parts[1]
+            if name not in {"straight", "circle", "oval", "roundabout"}:
+                print(f"Unknown map: {name}")
+                continue
+            if session.renderer is not None:
+                session.renderer.close()
+            session = build_session(name, session.policy_name, session.scenario_name)
+            step_counter = 0
+            episode_steps = 0
+            print(f"Map set to {name}.")
+            continue
         if cmd == "stats":
-            print(summarize(step_counter, torch.zeros_like(state.speed), state.speed))
+            print(
+                summarize(step_counter, torch.zeros_like(session.state.speed), session.state.speed)
+            )
             continue
         if cmd == "policy":
             if len(parts) < 2:
@@ -244,7 +369,8 @@ def interactive_loop(
                 continue
             name = parts[1]
             try:
-                sim.policy = policy_factory(name)
+                session.sim.policy = make_policy(session.road_map, name)
+                session.policy_name = name
                 print(f"Policy set to {name}.")
             except ValueError as exc:
                 print(exc)
@@ -255,8 +381,10 @@ def interactive_loop(
                 continue
             name = parts[1]
             try:
-                state = scenario_factory(name)
+                session.state = make_scenario(name)
+                session.scenario_name = name
                 step_counter = 0
+                episode_steps = 0
                 print(f"Scenario set to {name}.")
             except ValueError as exc:
                 print(exc)
@@ -264,19 +392,19 @@ def interactive_loop(
         if cmd == "probe":
             if len(parts) >= 3 and parts[1] == "actor":
                 idx = int(parts[2])
-                pos = state.pos[:, idx : idx + 1]
+                pos = session.state.pos[:, idx : idx + 1]
             elif len(parts) >= 3:
                 x = float(parts[1])
                 y = float(parts[2])
-                pos = torch.tensor([[[x, y]]], device=state.pos.device)
+                pos = torch.tensor([[[x, y]]], device=session.state.pos.device)
             else:
                 print("Usage: probe actor <i> | probe <x> <y>")
                 continue
-            dl, dr = sim.road_map.distance_to_boundaries(pos)
-            segment = sim.road_map.segment_id(pos)
-            s_coord = sim.road_map.s_coordinate(pos)
-            lane_heading = sim.road_map.lane_heading(pos)
-            curvature = sim.road_map.curvature_at_s(s_coord, segment)
+            dl, dr = session.road_map.distance_to_boundaries(pos)
+            segment = session.road_map.segment_id(pos)
+            s_coord = session.road_map.s_coordinate(pos)
+            lane_heading = session.road_map.lane_heading(pos)
+            curvature = session.road_map.curvature_at_s(s_coord, segment)
             print(
                 "probe",
                 f"pos=({float(pos[0, 0, 0]):.2f},{float(pos[0, 0, 1]):.2f})",
@@ -289,7 +417,17 @@ def interactive_loop(
             )
             continue
         if cmd in {"step", "run"}:
-            state, ok = run_steps(sim, state, arg, renderer, debug, text_renderer, args)
+            session.state, ok, episode_steps = run_steps(
+                session.sim,
+                session.state,
+                arg,
+                session.renderer,
+                args.debug,
+                session.text_renderer,
+                args,
+                episode_steps,
+                dump_handle,
+            )
             step_counter += arg
             if not ok:
                 break
@@ -325,6 +463,13 @@ def main() -> None:
     parser.add_argument("--text-centerline-eps", type=float, default=0.25)
     parser.add_argument("--text-every", type=int, default=1)
     parser.add_argument("--text-stats", action="store_true")
+    parser.add_argument("--text-follow", action="store_true")
+    parser.add_argument("--text-follow-actor", type=int, default=None)
+    parser.add_argument("--text-follow-margin", type=float, default=20.0)
+    parser.add_argument("--dump-state", default=None)
+    parser.add_argument("--dump-every", type=int, default=1)
+    parser.add_argument("--auto-reset", action="store_true")
+    parser.add_argument("--max-episode-steps", type=int, default=0)
     parser.add_argument("--policy", default="constant", choices=["constant", "yield", "lane-keep"])
     parser.add_argument("--yield-time", type=float, default=None)
     parser.add_argument("--yield-distance", type=float, default=None)
@@ -374,17 +519,20 @@ def main() -> None:
     if args.reward_mode != defaults["reward_mode"]:
         config.reward.mode = args.reward_mode
 
-    road_map = build_map(args.map, config)
-    if args.map_info:
-        _print_map_info(road_map)
-        return
-
     yield_time = config.reward.time_gap_min if args.yield_time is None else float(args.yield_time)
     yield_distance = (
         config.reward.distance_min if args.yield_distance is None else float(args.yield_distance)
     )
 
-    def policy_factory(name: str):
+    if args.text_follow_actor is not None:
+        args.text_follow = True
+    follow_actor = None
+    if args.text_follow:
+        follow_actor = args.text_follow_actor
+        if follow_actor is None:
+            follow_actor = args.obs_actor if args.obs_actor is not None else 0
+
+    def make_policy(road_map: BaseMap, name: str):
         if name == "yield":
             return RoundaboutYieldPolicy(
                 road_map,
@@ -398,35 +546,14 @@ def main() -> None:
             return ConstantSpeedPolicy(road_map, target_speed=args.target_speed)
         raise ValueError(f"Unknown policy: {name}")
 
-    policy = policy_factory(args.policy)
-    reward_fn = RewardFunction(config.reward, road_map, config.geometry)
-
-    sim = Simulator(config, road_map, policy, reward_fn)
-
-    def scenario_factory(name: str) -> VehicleState:
-        if name == "random":
-            return sim.reset()
-        if name not in {"merge", "four_way", "ring", "outbound"}:
-            raise ValueError(f"Unknown scenario: {name}")
-        return _scenario_state(
-            config,
-            road_map,
-            name,
-            sim.device,
-            sim._generator,
-            args.batch,
-            args.vehicles,
-        )
-
-    state = scenario_factory(args.scenario)
-
-    renderer = None
-    if args.render:
+    def make_renderer(road_map: BaseMap) -> PygameRenderer | None:
+        if not args.render:
+            return None
         if args.render_obs and args.obs_actor is None:
             raise ValueError("--render-obs requires --obs-actor to select a single actor.")
         if args.render_obs and args.obs_type != "ray":
             raise ValueError("--render-obs is only supported with --obs-type ray.")
-        renderer = PygameRenderer(
+        return PygameRenderer(
             road_map,
             fps=args.fps,
             show_observation=args.render_obs,
@@ -434,27 +561,95 @@ def main() -> None:
             ray_config=config.ray_observation if args.obs_type == "ray" else None,
         )
 
-    text_renderer = None
-    if args.text_render:
-        text_renderer = TextRenderer(
+    def make_text_renderer(road_map: BaseMap) -> TextRenderer | None:
+        if not args.text_render:
+            return None
+        return TextRenderer(
             road_map,
             width=args.text_width,
             height=args.text_height,
             show_centerline=args.text_centerline,
             centerline_eps=args.text_centerline_eps,
+            follow_actor=follow_actor,
+            follow_margin=args.text_follow_margin,
         )
 
-    if args.interactive:
-        interactive_loop(
-            sim, state, renderer, args.debug, text_renderer, args, policy_factory, scenario_factory
+    def build_session(map_name: str, policy_name: str, scenario_name: str) -> InteractiveSession:
+        road_map = build_map(map_name, config)
+        policy = make_policy(road_map, policy_name)
+        reward_fn = RewardFunction(config.reward, road_map, config.geometry)
+        sim = Simulator(config, road_map, policy, reward_fn)
+
+        def scenario_factory(name: str) -> VehicleState:
+            if name == "random":
+                return sim.reset()
+            if name not in {"merge", "four_way", "ring", "outbound"}:
+                raise ValueError(f"Unknown scenario: {name}")
+            if not isinstance(road_map, RoundaboutMap):
+                raise ValueError("Scenarios are only supported on roundabout maps.")
+            return _scenario_state(
+                config,
+                road_map,
+                name,
+                sim.device,
+                sim._generator,
+                args.batch,
+                args.vehicles,
+            )
+
+        state = scenario_factory(scenario_name)
+        renderer = make_renderer(road_map)
+        text_renderer = make_text_renderer(road_map)
+        return InteractiveSession(
+            map_name=map_name,
+            policy_name=policy_name,
+            scenario_name=scenario_name,
+            sim=sim,
+            road_map=road_map,
+            state=state,
+            renderer=renderer,
+            text_renderer=text_renderer,
         )
-        if renderer is not None:
-            renderer.close()
+
+    if args.map_info:
+        road_map = build_map(args.map, config)
+        _print_map_info(road_map)
         return
 
-    _, ok = run_steps(sim, state, args.steps, renderer, args.debug, text_renderer, args)
-    if renderer is not None:
-        renderer.close()
+    dump_handle = None
+    stack = contextlib.ExitStack()
+    if args.dump_state:
+        dump_handle = stack.enter_context(
+            open(args.dump_state, "a", encoding="utf-8")  # noqa: SIM115
+        )
+
+    session = build_session(args.map, args.policy, args.scenario)
+
+    if args.interactive:
+        try:
+            interactive_loop(session, config, args, make_policy, build_session, dump_handle)
+        finally:
+            if session.renderer is not None:
+                session.renderer.close()
+            stack.close()
+        return
+
+    try:
+        _, ok, _ = run_steps(
+            session.sim,
+            session.state,
+            args.steps,
+            session.renderer,
+            args.debug,
+            session.text_renderer,
+            args,
+            0,
+            dump_handle,
+        )
+    finally:
+        if session.renderer is not None:
+            session.renderer.close()
+        stack.close()
     if not ok:
         sys.exit(1)
 

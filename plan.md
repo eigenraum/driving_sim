@@ -1,6 +1,16 @@
 # Plan
 
 ## Recently Implemented Ideas
+- Added text follow mode to center ASCII view around a selected actor.
+- Added collision/offroad glyphs in the text renderer.
+- Added collision/offroad color highlights in pygame rendering.
+- Added CLI JSONL state dumps with step throttling.
+- Added CLI auto-reset on done and max-episode step resets.
+- Added interactive CLI commands for seed and map switching.
+- Added eval summary JSON output for quick comparisons.
+- Added live-render text follow options during PPO training.
+- Passed collision/offroad masks through all renderers for richer debugging.
+- Added text renderer tests for follow + mask glyphs.
 - Implemented bidirectional entry/exit lanes on roundabout arms (per-lane headings + s-coordinates + entry detection).
 - Added a text-mode live renderer for training runs to debug headless/terminal sessions.
 - Added roundabout boundary ray intersections so observations stop at arms and ring.

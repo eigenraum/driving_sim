@@ -283,7 +283,12 @@ class PygameRenderer:
         )
 
     def render(
-        self, state: VehicleState, info_text: str | None = None, obs: torch.Tensor | None = None
+        self,
+        state: VehicleState,
+        info_text: str | None = None,
+        obs: torch.Tensor | None = None,
+        collision_mask: torch.Tensor | None = None,
+        offroad_mask: torch.Tensor | None = None,
     ) -> bool:
         if self.closed:
             return False
@@ -299,17 +304,28 @@ class PygameRenderer:
         length = state.length[0].detach().cpu()
         width = state.width[0].detach().cpu()
         active = state.active[0].detach().cpu()
+        collision = None
+        if collision_mask is not None:
+            collision = collision_mask[0].detach().cpu().bool().tolist()
+        offroad = None
+        if offroad_mask is not None:
+            offroad = offroad_mask[0].detach().cpu().bool().tolist()
 
         for i in range(pos.shape[0]):
             if not bool(active[i]):
                 continue
+            color = (0, 180, 255)
+            if offroad is not None and offroad[i]:
+                color = (255, 165, 0)
+            if collision is not None and collision[i]:
+                color = (255, 80, 80)
             self._draw_vehicle(
                 float(pos[i, 0]),
                 float(pos[i, 1]),
                 float(heading[i]),
                 float(length[i]),
                 float(width[i]),
-                color=(0, 180, 255),
+                color=color,
             )
 
         if self.show_observation and obs is not None:
