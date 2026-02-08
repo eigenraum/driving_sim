@@ -15,11 +15,15 @@ class TextRenderer:
         width: int = 80,
         height: int = 40,
         boundary_eps: float = 0.6,
+        show_centerline: bool = False,
+        centerline_eps: float = 0.25,
     ) -> None:
         self.road_map = road_map
         self.width = max(10, int(width))
         self.height = max(10, int(height))
         self.boundary_eps = boundary_eps
+        self.show_centerline = show_centerline
+        self.centerline_eps = centerline_eps
         self.bounds = self._infer_bounds()
 
     def _infer_bounds(self) -> tuple[float, float, float, float]:
@@ -67,16 +71,24 @@ class TextRenderer:
         dl, dr = self.road_map.distance_to_boundaries(pos)
         on_road = (dl >= 0.0) & (dr >= 0.0)
         boundary = on_road & ((dl.abs() < self.boundary_eps) | (dr.abs() < self.boundary_eps))
+        if self.show_centerline:
+            offset = 0.5 * (dr - dl)
+            centerline = on_road & (offset.abs() < self.centerline_eps)
+        else:
+            centerline = torch.zeros_like(on_road)
 
         grid = [[" " for _ in range(self.width)] for _ in range(self.height)]
         on_road_list = on_road.tolist()
         boundary_list = boundary.tolist()
+        centerline_list = centerline.tolist()
         for r in range(self.height):
             for c in range(self.width):
                 if on_road_list[r][c]:
                     grid[r][c] = "."
                 if boundary_list[r][c]:
                     grid[r][c] = "#"
+                if centerline_list[r][c] and grid[r][c] == ".":
+                    grid[r][c] = ":"
 
         pos_state = state.pos[0].detach().cpu()
         heading_state = state.heading[0].detach().cpu()

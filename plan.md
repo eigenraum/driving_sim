@@ -6,6 +6,16 @@
 - Added roundabout boundary ray intersections so observations stop at arms and ring.
 - Added a roundabout yield policy (baseline heuristic for merging priority).
 - Added text renderer headers for live telemetry during CLI runs.
+- Added lane-keep policy with lateral centering and speed moderation.
+- Added yield mask detection for roundabout policy with per-step yield counts.
+- Added interactive policy switching in the CLI.
+- Added scenario presets for deterministic roundabout merges and ring traffic.
+- Added interactive probe command to inspect lane geometry at coordinates or actors.
+- Added text centerline overlay for map debugging.
+- Added text render throttling to reduce terminal spam.
+- Added evaluation summaries (reward/offroad/collision rates) to `ppo-driving-eval`.
+- Added map info printing for quick geometry inspection.
+- Added richer text telemetry (mean speed and active counts).
 
 ## Previous Tasks (Completed)
 - Implemented Chapter 3 simulator core with kinematic bicycle model, vectorized batched simulation, and modular components.

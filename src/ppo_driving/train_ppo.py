@@ -70,6 +70,7 @@ def _live_render_loop(
     text_width: int,
     text_height: int,
     text_no_clear: bool,
+    text_every: int,
 ) -> None:
     checkpoint_path = Path(checkpoint_dir) / "checkpoint_last.pt"
     last_mtime: float | None = None
@@ -158,7 +159,7 @@ def _live_render_loop(
         accel_bias = 0.5 * (limits.max_accel + limits.min_accel)
         steer_scale = limits.max_steer
 
-        for _ in range(steps):
+        for step_idx in range(steps):
             if stop_event.is_set():
                 break
             obs = env.observe(state)
@@ -178,8 +179,16 @@ def _live_render_loop(
             if renderer is not None and not renderer.render(state, obs=obs):
                 renderer.close()
                 return
-            if text_renderer is not None:
-                text = text_renderer.render(state, actor=obs_actor, clear=not text_no_clear)
+            if text_renderer is not None and (text_every <= 1 or step_idx % text_every == 0):
+                offroad = float(step.info["offroad"].float().mean().item())
+                collision = float(step.info["collision"].float().mean().item())
+                header = (
+                    f"step={step_idx} mean_reward={step.reward.mean().item():.3f} "
+                    f"offroad={offroad:.2f} collision={collision:.2f}"
+                )
+                text = text_renderer.render(
+                    state, actor=obs_actor, clear=not text_no_clear, header=header
+                )
                 print(text, flush=True)
 
         if renderer is not None:
@@ -242,6 +251,7 @@ def main() -> None:
     parser.add_argument("--live-render-text-width", type=int, default=80)
     parser.add_argument("--live-render-text-height", type=int, default=40)
     parser.add_argument("--live-render-text-no-clear", action="store_true")
+    parser.add_argument("--live-render-text-every", type=int, default=1)
 
     defaults = {action.dest: action.default for action in parser._actions}
     args = parser.parse_args()
@@ -365,6 +375,7 @@ def main() -> None:
                 args.live_render_text_width,
                 args.live_render_text_height,
                 args.live_render_text_no_clear,
+                args.live_render_text_every,
             ),
         )
         render_process.start()

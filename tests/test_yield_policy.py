@@ -28,4 +28,6 @@ def test_roundabout_yield_policy_slows_on_conflict() -> None:
     obs = torch.zeros((1, 2, 1))
 
     action = policy.act(obs, state)
+    yield_mask = policy.should_yield(state)
+    assert bool(yield_mask[0, 0].item()) is True
     assert action.accel[0, 0].item() < 0.0

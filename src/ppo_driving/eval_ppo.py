@@ -65,6 +65,12 @@ def main() -> None:
     parser.add_argument("--text-width", type=int, default=80)
     parser.add_argument("--text-height", type=int, default=40)
     parser.add_argument("--text-no-clear", action="store_true")
+    parser.add_argument("--text-centerline", action="store_true")
+    parser.add_argument("--text-centerline-eps", type=float, default=0.25)
+    parser.add_argument("--text-every", type=int, default=1)
+    parser.add_argument("--summary", action="store_true")
+    parser.add_argument("--no-summary", dest="summary", action="store_false")
+    parser.set_defaults(summary=True)
 
     defaults = {action.dest: action.default for action in parser._actions}
     args = parser.parse_args()
@@ -137,9 +143,17 @@ def main() -> None:
             road_map,
             width=args.text_width,
             height=args.text_height,
+            show_centerline=args.text_centerline,
+            centerline_eps=args.text_centerline_eps,
         )
 
-    for _ in range(args.steps):
+    total_reward = 0.0
+    total_offroad = 0.0
+    total_collision = 0.0
+    total_done = 0.0
+    total_steps = 0
+
+    for step_idx in range(args.steps):
         obs = env.observe(state)
         batch_size, num_vehicles, _ = obs.shape
         obs_flat = obs.view(batch_size * num_vehicles, obs_dim)
@@ -152,16 +166,34 @@ def main() -> None:
         action = action_flat.view(batch_size, num_vehicles, action_dim)
         step = env.step(state, action)
         state = step.state
+        total_reward += float(step.reward.mean().item())
+        total_offroad += float(step.info["offroad"].float().mean().item())
+        total_collision += float(step.info["collision"].float().mean().item())
+        total_done += float(step.done.float().mean().item())
+        total_steps += 1
         if step.done.any():
             state = env.reset_done(state, step.done)
         if renderer is not None and not renderer.render(state, obs=obs):
             break
-        if text_renderer is not None:
+        if text_renderer is not None and (args.text_every <= 1 or step_idx % args.text_every == 0):
             text = text_renderer.render(state, actor=args.obs_actor, clear=not args.text_no_clear)
             print(text, flush=True)
 
     if renderer is not None:
         renderer.close()
+
+    if args.summary and total_steps > 0:
+        mean_reward = total_reward / total_steps
+        offroad_rate = total_offroad / total_steps
+        collision_rate = total_collision / total_steps
+        done_rate = total_done / total_steps
+        print(
+            "summary",
+            f"mean_reward={mean_reward:.3f}",
+            f"offroad_rate={offroad_rate:.3f}",
+            f"collision_rate={collision_rate:.3f}",
+            f"done_rate={done_rate:.3f}",
+        )
 
 
 if __name__ == "__main__":

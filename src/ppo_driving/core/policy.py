@@ -57,20 +57,62 @@ class RoundaboutYieldPolicy(BasePolicy):
         self.yield_time = yield_time
         self.yield_distance = yield_distance
 
+    def should_yield(self, state: VehicleState) -> torch.Tensor:
+        if not isinstance(self.road_map, RoundaboutMap):
+            return torch.zeros_like(state.active)
+        d_ccv, t_ccv, entry = self.road_map.closest_conflicting(state)
+        return entry & ((t_ccv < self.yield_time) | (d_ccv < self.yield_distance))
+
     def act(self, obs: torch.Tensor, state: VehicleState) -> Action:
         lane_heading = self.road_map.lane_heading(state.pos)
         heading_error = wrap_angle(lane_heading - state.heading)
 
         desired_speed = torch.full_like(state.speed, self.target_speed)
         if isinstance(self.road_map, RoundaboutMap):
-            d_ccv, t_ccv, entry = self.road_map.closest_conflicting(state)
-            should_yield = entry & ((t_ccv < self.yield_time) | (d_ccv < self.yield_distance))
+            should_yield = self.should_yield(state)
             desired_speed = torch.where(
                 should_yield, torch.zeros_like(desired_speed), desired_speed
             )
 
         accel = self.speed_gain * (desired_speed - state.speed)
         steer = self.steer_gain * heading_error
+
+        accel = torch.where(state.active, accel, torch.zeros_like(accel))
+        steer = torch.where(state.active, steer, torch.zeros_like(steer))
+
+        return Action(accel=accel, steer=steer)
+
+
+class LaneKeepPolicy(BasePolicy):
+    def __init__(
+        self,
+        road_map: BaseMap,
+        target_speed: float = 8.0,
+        speed_gain: float = 1.0,
+        steer_gain: float = 2.0,
+        lateral_gain: float = 1.5,
+        slowdown_gain: float = 0.4,
+    ) -> None:
+        self.road_map = road_map
+        self.target_speed = target_speed
+        self.speed_gain = speed_gain
+        self.steer_gain = steer_gain
+        self.lateral_gain = lateral_gain
+        self.slowdown_gain = slowdown_gain
+
+    def act(self, obs: torch.Tensor, state: VehicleState) -> Action:
+        lane_heading = self.road_map.lane_heading(state.pos)
+        heading_error = wrap_angle(lane_heading - state.heading)
+
+        dl, dr = self.road_map.distance_to_boundaries(state.pos)
+        offset = 0.5 * (dr - dl)
+        lane_half = 0.5 * (dl + dr)
+        lane_half = torch.clamp(lane_half, min=1e-3)
+        offset_norm = torch.clamp(offset / lane_half, -1.0, 1.0)
+
+        desired_speed = self.target_speed * (1.0 - self.slowdown_gain * offset_norm.abs())
+        accel = self.speed_gain * (desired_speed - state.speed)
+        steer = self.steer_gain * heading_error - self.lateral_gain * offset_norm
 
         accel = torch.where(state.active, accel, torch.zeros_like(accel))
         steer = torch.where(state.active, steer, torch.zeros_like(steer))
