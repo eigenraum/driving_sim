@@ -19,6 +19,7 @@ from ppo_driving.core.initialization import random_state
 from ppo_driving.core.maps import BaseMap, CircleMap, OvalMap, RoundaboutMap, StraightMap
 from ppo_driving.core.policy import (
     BrakePolicy,
+    CoastPolicy,
     ConstantSpeedPolicy,
     EpsilonRandomPolicyWrapper,
     LaneKeepPolicy,
@@ -161,10 +162,59 @@ def _print_map_info(road_map: BaseMap) -> None:
         )
 
 
+def _map_info_dict(road_map: BaseMap) -> dict[str, float | int | str | bool]:
+    if isinstance(road_map, StraightMap):
+        return {
+            "map": "straight",
+            "length": road_map.length(),
+            "lane_width": road_map.lane_width,
+        }
+    if isinstance(road_map, CircleMap):
+        return {
+            "map": "circle",
+            "radius": road_map.radius,
+            "lane_width": road_map.lane_width,
+            "clockwise": road_map.clockwise,
+        }
+    if isinstance(road_map, OvalMap):
+        return {
+            "map": "oval",
+            "straight_length": road_map.straight_length,
+            "radius": road_map.radius,
+            "lane_width": road_map.lane_width,
+            "clockwise": road_map.clockwise,
+        }
+    if isinstance(road_map, RoundaboutMap):
+        return {
+            "map": "roundabout",
+            "radius": road_map.radius,
+            "lane_width": road_map.lane_width,
+            "arm_length": road_map.arm_length,
+            "arm_width": road_map.arm_width,
+            "arm_lanes": road_map.arm_lanes,
+            "clockwise": road_map.clockwise,
+        }
+    return {"map": "unknown"}
+
+
 def _print_map_bounds(road_map: BaseMap) -> None:
     renderer = TextRenderer(road_map)
     min_x, max_x, min_y, max_y = renderer.bounds
     print(f"bounds=({min_x:.1f},{max_x:.1f},{min_y:.1f},{max_y:.1f})")
+
+
+def _map_bounds_dict(road_map: BaseMap) -> dict[str, float]:
+    renderer = TextRenderer(road_map)
+    min_x, max_x, min_y, max_y = renderer.bounds
+    return {"min_x": min_x, "max_x": max_x, "min_y": min_y, "max_y": max_y}
+
+
+def _write_json(payload: object, path: str) -> None:
+    if path == "-":
+        print(json.dumps(payload, indent=2))
+        return
+    with open(path, "w", encoding="utf-8") as handle:
+        json.dump(payload, handle, indent=2)
 
 
 def summarize(step: int, reward: torch.Tensor, state_speed: torch.Tensor) -> str:
@@ -386,6 +436,9 @@ def run_steps(
     reward_writer: csv.writer | None,
     reward_keys: list[str],
     reward_header_written: list[bool] | None,
+    obs_writer: csv.writer | None,
+    obs_header_written: list[bool] | None,
+    obs_flat: bool,
     render_snapshot_dir: Path | None,
     text_snapshot_dir: Path | None,
     include_breakdown: bool,
@@ -405,6 +458,14 @@ def run_steps(
         if 0 <= actor < num:
             return [actor]
         return []
+
+    def _iter_actors(
+        actor: int | None, num: int, active_mask: torch.Tensor, only_active: bool
+    ) -> list[int]:
+        actors = _actor_list(actor, num)
+        if not only_active:
+            return actors
+        return [idx for idx in actors if bool(active_mask[idx].item())]
 
     for k in range(steps):
         if max_runtime_seconds is not None and (time.time() - start_time) >= max_runtime_seconds:
@@ -591,7 +652,10 @@ def run_steps(
                 ]
                 trajectory_writer.writerow(row)
         if action_writer is not None and (args.action_every <= 1 or k % args.action_every == 0):
-            for actor in _actor_list(args.action_actor, state.pos.shape[1]):
+            active_mask = state.active[0]
+            for actor in _iter_actors(
+                args.action_actor, state.pos.shape[1], active_mask, args.action_only_active
+            ):
                 row = [
                     k,
                     episode_steps,
@@ -602,7 +666,10 @@ def run_steps(
                 ]
                 action_writer.writerow(row)
         if state_writer is not None and (args.state_every <= 1 or k % args.state_every == 0):
-            for actor in _actor_list(args.state_actor, state.pos.shape[1]):
+            active_mask = state.active[0]
+            for actor in _iter_actors(
+                args.state_actor, state.pos.shape[1], active_mask, args.state_only_active
+            ):
                 row = [
                     k,
                     episode_steps,
@@ -630,10 +697,34 @@ def run_steps(
                     return float(val[0].item())
                 return float(val[0, actor].item())
 
-            for actor in _actor_list(None, state.pos.shape[1]):
+            active_mask = state.active[0]
+            for actor in _iter_actors(
+                args.reward_actor, state.pos.shape[1], active_mask, args.reward_only_active
+            ):
                 row = [k, episode_steps, actor, float(result.reward[0, actor].item())]
                 row.extend(info_value(result.info[key], actor) for key in reward_keys)
                 reward_writer.writerow(row)
+        if obs_writer is not None and (args.obs_csv_every <= 1 or k % args.obs_csv_every == 0):
+            obs = result.obs.detach().cpu()
+            obs_actor = args.obs_csv_actor
+            if obs_actor is None:
+                obs_actor = args.obs_actor
+            actors = _actor_list(obs_actor, obs.shape[1])
+            if obs_flat and obs_header_written is not None and not obs_header_written[0]:
+                obs_dim = obs.shape[-1]
+                header = ["step", "episode_step", "actor", "active"] + [
+                    f"obs_{i}" for i in range(obs_dim)
+                ]
+                obs_writer.writerow(header)
+                obs_header_written[0] = True
+            for actor in actors:
+                obs_vec = obs[0, actor].tolist()
+                row = [k, episode_steps, actor, bool(state.active[0, actor].item())]
+                if obs_flat:
+                    row.extend(float(val) for val in obs_vec)
+                else:
+                    row.append(json.dumps(obs_vec))
+                obs_writer.writerow(row)
         if metrics_writer is not None and (args.metrics_every <= 1 or k % args.metrics_every == 0):
             offroad = float(result.info["offroad"].float().mean().item())
             collision = float(result.info["collision"].float().mean().item())
@@ -709,6 +800,9 @@ def interactive_loop(
     reward_writer: csv.writer | None,
     reward_keys: list[str],
     reward_header_written: list[bool] | None,
+    obs_writer: csv.writer | None,
+    obs_header_written: list[bool] | None,
+    obs_flat: bool,
     metrics_writer: csv.writer | None,
 ) -> None:
     print(
@@ -787,7 +881,7 @@ def interactive_loop(
             continue
         if cmd == "policy":
             if len(parts) < 2:
-                print("Usage: policy <constant|yield|lane-keep|random|brake>")
+                print("Usage: policy <constant|yield|lane-keep|random|brake|coast>")
                 continue
             name = parts[1]
             try:
@@ -860,6 +954,9 @@ def interactive_loop(
                 reward_writer,
                 reward_keys,
                 reward_header_written,
+                obs_writer,
+                obs_header_written,
+                obs_flat,
                 None,
                 None,
                 False,
@@ -980,11 +1077,19 @@ def main() -> None:
     parser.add_argument("--action-csv", default=None)
     parser.add_argument("--action-every", type=int, default=1)
     parser.add_argument("--action-actor", type=int, default=None)
+    parser.add_argument("--action-only-active", action="store_true")
     parser.add_argument("--state-csv", default=None)
     parser.add_argument("--state-every", type=int, default=1)
     parser.add_argument("--state-actor", type=int, default=None)
+    parser.add_argument("--state-only-active", action="store_true")
     parser.add_argument("--reward-csv", default=None)
     parser.add_argument("--reward-every", type=int, default=1)
+    parser.add_argument("--reward-actor", type=int, default=None)
+    parser.add_argument("--reward-only-active", action="store_true")
+    parser.add_argument("--obs-csv", default=None)
+    parser.add_argument("--obs-csv-every", type=int, default=1)
+    parser.add_argument("--obs-csv-actor", type=int, default=None)
+    parser.add_argument("--obs-csv-flat", action="store_true")
     parser.add_argument("--metrics-csv", default=None)
     parser.add_argument("--metrics-every", type=int, default=1)
     parser.add_argument("--action-stats", action="store_true")
@@ -997,7 +1102,7 @@ def main() -> None:
     parser.add_argument(
         "--policy",
         default="constant",
-        choices=["constant", "yield", "lane-keep", "random", "brake"],
+        choices=["constant", "yield", "lane-keep", "random", "brake", "coast"],
     )
     parser.add_argument("--policy-noise-accel-std", type=float, default=0.0)
     parser.add_argument("--policy-noise-steer-std", type=float, default=0.0)
@@ -1013,7 +1118,11 @@ def main() -> None:
     )
     parser.add_argument("--map-info", action="store_true")
     parser.add_argument("--map-bounds", action="store_true")
+    parser.add_argument("--map-info-json", default=None)
+    parser.add_argument("--map-bounds-json", default=None)
     parser.add_argument("--map-centerline-csv", default=None)
+    parser.add_argument("--map-centerline-json", default=None)
+    parser.add_argument("--map-centerline-samples", type=int, default=200)
     parser.add_argument("--target-speed", type=float, default=8.0)
     parser.add_argument(
         "--reward-mode",
@@ -1048,10 +1157,12 @@ def main() -> None:
     args.action_every = max(1, int(args.action_every))
     args.state_every = max(1, int(args.state_every))
     args.reward_every = max(1, int(args.reward_every))
+    args.obs_csv_every = max(1, int(args.obs_csv_every))
     args.metrics_every = max(1, int(args.metrics_every))
     args.action_stats_every = max(1, int(args.action_stats_every))
     args.step_sleep = max(0.0, float(args.step_sleep))
     args.policy_epsilon = max(0.0, min(1.0, float(args.policy_epsilon)))
+    args.map_centerline_samples = max(2, int(args.map_centerline_samples))
     if args.max_runtime_seconds <= 0:
         args.max_runtime_seconds = None
     if args.reward_breakdown_json:
@@ -1159,6 +1270,8 @@ def main() -> None:
             policy = RandomPolicy(config.limits, generator=policy_generator)
         elif name == "brake":
             policy = BrakePolicy(brake_accel=args.policy_brake_accel)
+        elif name == "coast":
+            policy = CoastPolicy()
         else:
             raise ValueError(f"Unknown policy: {name}")
         if args.policy_epsilon > 0.0:
@@ -1272,19 +1385,37 @@ def main() -> None:
             text_renderer=text_renderer,
         )
 
-    if args.map_info or args.map_bounds or args.map_centerline_csv:
+    if (
+        args.map_info
+        or args.map_bounds
+        or args.map_info_json
+        or args.map_bounds_json
+        or args.map_centerline_csv
+        or args.map_centerline_json
+    ):
         road_map = build_map(args.map, config)
         if args.map_info:
             _print_map_info(road_map)
         if args.map_bounds:
             _print_map_bounds(road_map)
+        if args.map_info_json:
+            _write_json(_map_info_dict(road_map), args.map_info_json)
+        if args.map_bounds_json:
+            _write_json(_map_bounds_dict(road_map), args.map_bounds_json)
         if args.map_centerline_csv:
             with open(args.map_centerline_csv, "w", encoding="utf-8", newline="") as handle:
                 writer = csv.writer(handle)
                 writer.writerow(["path", "index", "x", "y"])
-                for path_idx, path in enumerate(road_map.centerline_paths()):
+                for path_idx, path in enumerate(
+                    road_map.centerline_paths(args.map_centerline_samples)
+                ):
                     for idx, (x, y) in enumerate(path.tolist()):
                         writer.writerow([path_idx, idx, x, y])
+        if args.map_centerline_json:
+            payload = [
+                path.tolist() for path in road_map.centerline_paths(args.map_centerline_samples)
+            ]
+            _write_json(payload, args.map_centerline_json)
         return
 
     dump_handle = None
@@ -1365,6 +1496,20 @@ def main() -> None:
         reward_writer = csv.writer(reward_handle)
         reward_header_written = [reward_handle.tell() != 0]
 
+    obs_writer = None
+    obs_header_written: list[bool] | None = None
+    if args.obs_csv:
+        obs_handle = stack.enter_context(
+            open(args.obs_csv, "a", encoding="utf-8", newline="")  # noqa: SIM115
+        )
+        obs_writer = csv.writer(obs_handle)
+        if args.obs_csv_flat:
+            obs_header_written = [obs_handle.tell() != 0]
+        else:
+            if obs_handle.tell() == 0:
+                obs_writer.writerow(["step", "episode_step", "actor", "active", "obs"])
+            obs_header_written = [True]
+
     render_snapshot_dir = None
     if args.render_snapshot_dir:
         render_snapshot_dir = Path(args.render_snapshot_dir)
@@ -1399,6 +1544,9 @@ def main() -> None:
                 reward_writer,
                 reward_keys,
                 reward_header_written,
+                obs_writer,
+                obs_header_written,
+                args.obs_csv_flat,
                 metrics_writer,
             )
         finally:
@@ -1431,6 +1579,9 @@ def main() -> None:
             reward_writer,
             reward_keys,
             reward_header_written,
+            obs_writer,
+            obs_header_written,
+            args.obs_csv_flat,
             render_snapshot_dir,
             text_snapshot_dir,
             include_breakdown,

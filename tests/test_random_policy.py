@@ -5,6 +5,7 @@ from ppo_driving.core.config import VehicleLimits
 from ppo_driving.core.maps import StraightMap
 from ppo_driving.core.policy import (
     BrakePolicy,
+    CoastPolicy,
     ConstantSpeedPolicy,
     EpsilonRandomPolicyWrapper,
     NoisyPolicyWrapper,
@@ -69,6 +70,18 @@ def test_brake_policy_applies_negative_accel() -> None:
 
     action = policy.act(obs, state)
     assert action.accel[0, 0].item() < 0.0
+    assert action.steer[0, 0].item() == 0.0
+    assert action.accel[0, 1].item() == 0.0
+    assert action.steer[0, 1].item() == 0.0
+
+
+def test_coast_policy_zero_action() -> None:
+    policy = CoastPolicy()
+    state = _make_state()
+    obs = torch.zeros((1, 2, 1))
+
+    action = policy.act(obs, state)
+    assert action.accel[0, 0].item() == 0.0
     assert action.steer[0, 0].item() == 0.0
     assert action.accel[0, 1].item() == 0.0
     assert action.steer[0, 1].item() == 0.0

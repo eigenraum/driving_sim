@@ -1,6 +1,18 @@
 # Plan
 
 ## Recently Implemented Ideas
+- Added map info JSON export for structured geometry metadata.
+- Added map bounds JSON export for tooling-friendly viewport data.
+- Added map centerline JSON export with configurable sampling.
+- Added map centerline sampling control for CSV/JSON exports.
+- Added reward CSV actor selection to mirror other exports.
+- Added reward CSV filtering to include only active vehicles.
+- Added action CSV filtering to include only active vehicles.
+- Added state CSV filtering to include only active vehicles.
+- Added observation CSV export with optional flat columns.
+- Added a coast policy baseline (zero accel/steer).
+- Added tests for centerline path generation across maps.
+- Added CLI smoke test coverage for map export outputs.
 - Fixed StraightMap centerline generation to avoid roundabout geometry leakage.
 - Added roundabout centerline paths for visualization and export.
 - Added map centerline CSV export for quick geometry inspection.

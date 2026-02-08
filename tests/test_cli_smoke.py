@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import sys
 from pathlib import Path
 
@@ -125,3 +126,40 @@ def test_cli_eval_smoke(monkeypatch, tmp_path: Path) -> None:
         ],
         eval_ppo.main,
     )
+
+
+def test_cli_map_exports(monkeypatch, tmp_path: Path) -> None:
+    info_path = tmp_path / "info.json"
+    bounds_path = tmp_path / "bounds.json"
+    centerline_path = tmp_path / "centerline.json"
+
+    _run_main(
+        monkeypatch,
+        [
+            "ppo-driving",
+            "--map",
+            "roundabout",
+            "--map-info-json",
+            str(info_path),
+            "--map-bounds-json",
+            str(bounds_path),
+            "--map-centerline-json",
+            str(centerline_path),
+            "--map-centerline-samples",
+            "16",
+        ],
+        cli.main,
+    )
+
+    assert info_path.exists()
+    assert bounds_path.exists()
+    assert centerline_path.exists()
+
+    info = json.loads(info_path.read_text())
+    bounds = json.loads(bounds_path.read_text())
+    centerline = json.loads(centerline_path.read_text())
+
+    assert info["map"] == "roundabout"
+    assert {"min_x", "max_x", "min_y", "max_y"} <= set(bounds.keys())
+    assert isinstance(centerline, list)
+    assert len(centerline) == 5

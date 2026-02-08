@@ -54,6 +54,15 @@ class BrakePolicy(BasePolicy):
         return Action(accel=accel, steer=steer)
 
 
+class CoastPolicy(BasePolicy):
+    def act(self, obs: torch.Tensor, state: VehicleState) -> Action:
+        accel = torch.zeros_like(state.speed)
+        steer = torch.zeros_like(state.speed)
+        accel = torch.where(state.active, accel, torch.zeros_like(accel))
+        steer = torch.where(state.active, steer, torch.zeros_like(steer))
+        return Action(accel=accel, steer=steer)
+
+
 class RandomPolicy(BasePolicy):
     def __init__(
         self,
