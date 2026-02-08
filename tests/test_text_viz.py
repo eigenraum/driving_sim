@@ -62,3 +62,35 @@ def test_text_renderer_masks_and_follow() -> None:
     )
     assert "X" in text
     assert "!" in text
+
+
+def test_text_renderer_axes_and_ids() -> None:
+    road_map = StraightMap(length=20.0, lane_width=6.0)
+    renderer = TextRenderer(
+        road_map,
+        width=30,
+        height=12,
+        show_axes=True,
+        show_ids=True,
+    )
+
+    pos = torch.tensor([[[5.0, 1.0], [10.0, -1.0]]])
+    heading = torch.tensor([[0.0, 0.0]])
+    speed = torch.tensor([[0.0, 0.0]])
+    length = torch.tensor([[4.5, 4.5]])
+    width = torch.tensor([[2.0, 2.0]])
+    active = torch.tensor([[True, True]])
+
+    state = VehicleState(
+        pos=pos,
+        heading=heading,
+        speed=speed,
+        length=length,
+        width=width,
+        active=active,
+    )
+
+    text = renderer.render(state, clear=False)
+    assert "+" in text
+    assert "0" in text
+    assert "1" in text

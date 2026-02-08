@@ -19,6 +19,8 @@ class TextRenderer:
         centerline_eps: float = 0.25,
         follow_actor: int | None = None,
         follow_margin: float = 20.0,
+        show_axes: bool = False,
+        show_ids: bool = False,
     ) -> None:
         self.road_map = road_map
         self.width = max(10, int(width))
@@ -28,6 +30,8 @@ class TextRenderer:
         self.centerline_eps = centerline_eps
         self.follow_actor = follow_actor
         self.follow_margin = float(follow_margin)
+        self.show_axes = show_axes
+        self.show_ids = show_ids
         self.bounds = self._infer_bounds()
 
     def _infer_bounds(self) -> tuple[float, float, float, float]:
@@ -116,6 +120,22 @@ class TextRenderer:
                 if centerline_list[r][c] and grid[r][c] == ".":
                     grid[r][c] = ":"
 
+        if self.show_axes:
+            col0 = None
+            row0 = None
+            if min_x <= 0.0 <= max_x:
+                col0 = int((0.0 - min_x) / (max_x - min_x) * (self.width - 1))
+                col0 = max(0, min(self.width - 1, col0))
+                for r in range(self.height):
+                    grid[r][col0] = "|"
+            if min_y <= 0.0 <= max_y:
+                row0 = int((max_y - 0.0) / (max_y - min_y) * (self.height - 1))
+                row0 = max(0, min(self.height - 1, row0))
+                for c in range(self.width):
+                    grid[row0][c] = "-"
+            if row0 is not None and col0 is not None:
+                grid[row0][col0] = "+"
+
         pos_state = state.pos[0].detach().cpu()
         heading_state = state.heading[0].detach().cpu()
         active = state.active[0].detach().cpu()
@@ -135,11 +155,12 @@ class TextRenderer:
             row = int((max_y - y) / (max_y - min_y) * (self.height - 1))
             col = max(0, min(self.width - 1, col))
             row = max(0, min(self.height - 1, row))
-            glyph = (
-                "A"
-                if actor_highlight is not None and i == actor_highlight
-                else self._heading_glyph(float(heading_state[i]))
-            )
+            if actor_highlight is not None and i == actor_highlight:
+                glyph = "A"
+            elif self.show_ids:
+                glyph = str(i % 10)
+            else:
+                glyph = self._heading_glyph(float(heading_state[i]))
             if offroad_list is not None and offroad_list[i]:
                 glyph = "!"
             if collision_list is not None and collision_list[i]:

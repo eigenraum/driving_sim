@@ -66,6 +66,8 @@ def _live_render_loop(
     render_obs: bool,
     obs_actor: int | None,
     fps: int,
+    show_axes: bool,
+    show_ids: bool,
     render_text: bool,
     text_width: int,
     text_height: int,
@@ -160,6 +162,8 @@ def _live_render_loop(
                 show_observation=render_obs,
                 obs_actor=obs_actor,
                 ray_config=sim_cfg.ray_observation if sim_cfg.observation_type == "ray" else None,
+                show_axes=show_axes,
+                show_ids=show_ids,
             )
 
         limits = sim_cfg.limits
@@ -265,6 +269,8 @@ def main() -> None:
     parser.add_argument("--live-render-obs", action="store_true")
     parser.add_argument("--live-render-obs-actor", type=int, default=None)
     parser.add_argument("--live-render-fps", type=int, default=30)
+    parser.add_argument("--live-render-axes", action="store_true")
+    parser.add_argument("--live-render-ids", action="store_true")
     parser.add_argument("--live-render-text", action="store_true")
     parser.add_argument("--live-render-text-width", type=int, default=80)
     parser.add_argument("--live-render-text-height", type=int, default=40)
@@ -402,6 +408,8 @@ def main() -> None:
                 args.live_render_obs,
                 args.live_render_obs_actor,
                 args.live_render_fps,
+                args.live_render_axes,
+                args.live_render_ids,
                 args.live_render_text,
                 args.live_render_text_width,
                 args.live_render_text_height,

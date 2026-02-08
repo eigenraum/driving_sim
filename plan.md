@@ -1,6 +1,18 @@
 # Plan
 
 ## Recently Implemented Ideas
+- Added CLI observation statistics output with configurable frequency.
+- Added JSONL observation dumps for offline debugging.
+- Added per-actor selection for observation dumps.
+- Added axis overlays in the ASCII renderer.
+- Added actor ID glyphs in the ASCII renderer.
+- Added axis overlays in the pygame renderer.
+- Added actor ID labels in the pygame renderer.
+- Added renderer snapshot export to PNG files.
+- Added evaluation seeding for deterministic runs.
+- Added evaluation auto-reset and max-episode step controls.
+- Added live-render axes/ID toggles for PPO training visuals.
+- Added CLI config printout for quick inspection.
 - Added text follow mode to center ASCII view around a selected actor.
 - Added collision/offroad glyphs in the text renderer.
 - Added collision/offroad color highlights in pygame rendering.

@@ -58,10 +58,13 @@ def main() -> None:
     parser.add_argument("--steps", type=int, default=500)
     parser.add_argument("--dt", type=float, default=0.2)
     parser.add_argument("--device", default="cpu")
+    parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--config", default="config.yaml")
     parser.add_argument("--render", action="store_true")
     parser.add_argument("--render-obs", action="store_true")
     parser.add_argument("--obs-actor", type=int, default=None)
+    parser.add_argument("--render-axes", action="store_true")
+    parser.add_argument("--render-ids", action="store_true")
     parser.add_argument("--text-render", action="store_true")
     parser.add_argument("--text-width", type=int, default=80)
     parser.add_argument("--text-height", type=int, default=40)
@@ -75,7 +78,11 @@ def main() -> None:
     parser.add_argument("--summary", action="store_true")
     parser.add_argument("--no-summary", dest="summary", action="store_false")
     parser.add_argument("--summary-json", default=None)
+    parser.add_argument("--auto-reset", action="store_true")
+    parser.add_argument("--no-auto-reset", dest="auto_reset", action="store_false")
+    parser.add_argument("--max-episode-steps", type=int, default=0)
     parser.set_defaults(summary=True)
+    parser.set_defaults(auto_reset=True)
 
     defaults = {action.dest: action.default for action in parser._actions}
     args = parser.parse_args()
@@ -101,6 +108,8 @@ def main() -> None:
         sim_cfg.num_vehicles = args.vehicles
     if args.device != defaults["device"]:
         sim_cfg.device = args.device
+    if args.seed != defaults["seed"]:
+        sim_cfg.seed = args.seed
     if args.obs_type != defaults["obs_type"]:
         sim_cfg.observation_type = args.obs_type
     if args.num_rays != defaults["num_rays"]:
@@ -149,6 +158,8 @@ def main() -> None:
             show_observation=args.render_obs,
             obs_actor=args.obs_actor,
             ray_config=sim_cfg.ray_observation if args.obs_type == "ray" else None,
+            show_axes=args.render_axes,
+            show_ids=args.render_ids,
         )
     text_renderer = None
     if args.text_render:
@@ -167,6 +178,7 @@ def main() -> None:
     total_collision = 0.0
     total_done = 0.0
     total_steps = 0
+    episode_steps = 0
 
     for step_idx in range(args.steps):
         obs = env.observe(state)
@@ -186,8 +198,14 @@ def main() -> None:
         total_collision += float(step.info["collision"].float().mean().item())
         total_done += float(step.done.float().mean().item())
         total_steps += 1
-        if step.done.any():
+        episode_steps += 1
+        if args.auto_reset and step.done.any():
             state = env.reset_done(state, step.done)
+            if bool(step.done.all().item()):
+                episode_steps = 0
+        if args.max_episode_steps and episode_steps >= args.max_episode_steps:
+            state, _ = env.reset()
+            episode_steps = 0
         if renderer is not None and not renderer.render(
             state,
             obs=obs,

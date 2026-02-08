@@ -18,6 +18,7 @@ from ppo_driving.core.policy import ConstantSpeedPolicy, LaneKeepPolicy, Roundab
 from ppo_driving.core.rewards import RewardFunction
 from ppo_driving.core.simulator import Simulator
 from ppo_driving.core.state import VehicleState
+from ppo_driving.rl.tracking import config_to_dict
 from ppo_driving.viz.pygame_viz import PygameRenderer
 from ppo_driving.viz.text_viz import TextRenderer
 
@@ -209,6 +210,7 @@ def run_steps(
     args: argparse.Namespace,
     episode_steps: int,
     dump_handle: TextIO | None,
+    dump_obs_handle: TextIO | None,
 ) -> tuple[VehicleState, bool, int]:
     for k in range(steps):
         result = sim.step(state)
@@ -254,6 +256,23 @@ def run_steps(
                 offroad_mask=result.info["offroad"],
             )
             print(text, flush=True)
+        if args.obs_stats and (args.obs_stats_every <= 1 or k % args.obs_stats_every == 0):
+            obs = result.obs
+            obs_actor = args.obs_actor
+            if obs_actor is not None and 0 <= obs_actor < obs.shape[1]:
+                obs_sample = obs[0, obs_actor]
+                actor_label = f" actor={obs_actor}"
+            else:
+                obs_sample = obs[0]
+                actor_label = ""
+            obs_sample = obs_sample.detach().cpu()
+            mean = float(obs_sample.mean().item())
+            min_val = float(obs_sample.min().item())
+            max_val = float(obs_sample.max().item())
+            print(
+                f"obs_stats step={k}{actor_label} mean={mean:.3f} min={min_val:.3f} "
+                f"max={max_val:.3f}"
+            )
         if dump_handle is not None and (args.dump_every <= 1 or k % args.dump_every == 0):
             record = {
                 "step": k,
@@ -268,6 +287,24 @@ def run_steps(
             }
             dump_handle.write(json.dumps(record) + "\n")
             dump_handle.flush()
+        if dump_obs_handle is not None and (
+            args.dump_obs_every <= 1 or k % args.dump_obs_every == 0
+        ):
+            obs = result.obs.detach().cpu()
+            obs_actor = args.dump_obs_actor
+            if obs_actor is None:
+                obs_actor = args.obs_actor
+            if obs_actor is not None and 0 <= obs_actor < obs.shape[1]:
+                obs_payload = obs[0, obs_actor].tolist()
+            else:
+                obs_payload = obs[0].tolist()
+            record = {
+                "step": k,
+                "episode_step": episode_steps,
+                "obs": obs_payload,
+            }
+            dump_obs_handle.write(json.dumps(record) + "\n")
+            dump_obs_handle.flush()
         episode_steps += 1
         done_mask = result.info["offroad"].bool() | result.info["collision"].bool()
         if args.auto_reset and done_mask.any():
@@ -289,6 +326,7 @@ def interactive_loop(
     make_policy,
     build_session,
     dump_handle: TextIO | None,
+    dump_obs_handle: TextIO | None,
 ) -> None:
     print(
         "Interactive CLI. Commands: step [n], run [n], reset, stats, probe, seed <n>, "
@@ -427,6 +465,7 @@ def interactive_loop(
                 args,
                 episode_steps,
                 dump_handle,
+                dump_obs_handle,
             )
             step_counter += arg
             if not ok:
@@ -453,8 +492,12 @@ def main() -> None:
     parser.add_argument("--device", default="cpu")
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--config", default="config.yaml")
+    parser.add_argument("--print-config", action="store_true")
     parser.add_argument("--render", action="store_true")
     parser.add_argument("--fps", type=int, default=30)
+    parser.add_argument("--render-axes", action="store_true")
+    parser.add_argument("--render-ids", action="store_true")
+    parser.add_argument("--render-snapshot", default=None)
     parser.add_argument("--text-render", action="store_true")
     parser.add_argument("--text-width", type=int, default=80)
     parser.add_argument("--text-height", type=int, default=40)
@@ -466,10 +509,17 @@ def main() -> None:
     parser.add_argument("--text-follow", action="store_true")
     parser.add_argument("--text-follow-actor", type=int, default=None)
     parser.add_argument("--text-follow-margin", type=float, default=20.0)
+    parser.add_argument("--text-axes", action="store_true")
+    parser.add_argument("--text-ids", action="store_true")
     parser.add_argument("--dump-state", default=None)
     parser.add_argument("--dump-every", type=int, default=1)
+    parser.add_argument("--dump-obs", default=None)
+    parser.add_argument("--dump-obs-every", type=int, default=1)
+    parser.add_argument("--dump-obs-actor", type=int, default=None)
     parser.add_argument("--auto-reset", action="store_true")
     parser.add_argument("--max-episode-steps", type=int, default=0)
+    parser.add_argument("--obs-stats", action="store_true")
+    parser.add_argument("--obs-stats-every", type=int, default=1)
     parser.add_argument("--policy", default="constant", choices=["constant", "yield", "lane-keep"])
     parser.add_argument("--yield-time", type=float, default=None)
     parser.add_argument("--yield-distance", type=float, default=None)
@@ -519,6 +569,10 @@ def main() -> None:
     if args.reward_mode != defaults["reward_mode"]:
         config.reward.mode = args.reward_mode
 
+    if args.print_config:
+        print(json.dumps(config_to_dict(config), indent=2))
+        return
+
     yield_time = config.reward.time_gap_min if args.yield_time is None else float(args.yield_time)
     yield_distance = (
         config.reward.distance_min if args.yield_distance is None else float(args.yield_distance)
@@ -559,6 +613,8 @@ def main() -> None:
             show_observation=args.render_obs,
             obs_actor=args.obs_actor,
             ray_config=config.ray_observation if args.obs_type == "ray" else None,
+            show_axes=args.render_axes,
+            show_ids=args.render_ids,
         )
 
     def make_text_renderer(road_map: BaseMap) -> TextRenderer | None:
@@ -572,6 +628,8 @@ def main() -> None:
             centerline_eps=args.text_centerline_eps,
             follow_actor=follow_actor,
             follow_margin=args.text_follow_margin,
+            show_axes=args.text_axes,
+            show_ids=args.text_ids,
         )
 
     def build_session(map_name: str, policy_name: str, scenario_name: str) -> InteractiveSession:
@@ -617,17 +675,30 @@ def main() -> None:
         return
 
     dump_handle = None
+    dump_obs_handle = None
     stack = contextlib.ExitStack()
     if args.dump_state:
         dump_handle = stack.enter_context(
             open(args.dump_state, "a", encoding="utf-8")  # noqa: SIM115
+        )
+    if args.dump_obs:
+        dump_obs_handle = stack.enter_context(
+            open(args.dump_obs, "a", encoding="utf-8")  # noqa: SIM115
         )
 
     session = build_session(args.map, args.policy, args.scenario)
 
     if args.interactive:
         try:
-            interactive_loop(session, config, args, make_policy, build_session, dump_handle)
+            interactive_loop(
+                session,
+                config,
+                args,
+                make_policy,
+                build_session,
+                dump_handle,
+                dump_obs_handle,
+            )
         finally:
             if session.renderer is not None:
                 session.renderer.close()
@@ -645,7 +716,10 @@ def main() -> None:
             args,
             0,
             dump_handle,
+            dump_obs_handle,
         )
+        if session.renderer is not None and args.render_snapshot:
+            session.renderer.save_frame(args.render_snapshot)
     finally:
         if session.renderer is not None:
             session.renderer.close()

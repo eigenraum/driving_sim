@@ -19,6 +19,8 @@ class PygameRenderer:
         show_observation: bool = False,
         obs_actor: int | None = None,
         ray_config: RayObservationConfig | None = None,
+        show_axes: bool = False,
+        show_ids: bool = False,
     ) -> None:
         pygame.init()
         self.road_map = road_map
@@ -31,6 +33,8 @@ class PygameRenderer:
         self.show_observation = show_observation
         self.obs_actor = obs_actor
         self.ray_config = ray_config
+        self.show_axes = show_axes
+        self.show_ids = show_ids
 
         self.center, self.scale = self._infer_view()
         self.font = pygame.font.SysFont("Arial", 14)
@@ -64,6 +68,9 @@ class PygameRenderer:
     def close(self) -> None:
         pygame.quit()
         self.closed = True
+
+    def save_frame(self, path: str) -> None:
+        pygame.image.save(self.screen, path)
 
     def world_to_screen(self, x: float, y: float) -> tuple[int, int]:
         cx, cy = self.center
@@ -244,6 +251,23 @@ class PygameRenderer:
                 )
         else:
             pass
+        if self.show_axes:
+            axis_color = (80, 80, 80)
+            extent = 1e3
+            pygame.draw.line(
+                self.screen,
+                axis_color,
+                self.world_to_screen(-extent, 0.0),
+                self.world_to_screen(extent, 0.0),
+                1,
+            )
+            pygame.draw.line(
+                self.screen,
+                axis_color,
+                self.world_to_screen(0.0, -extent),
+                self.world_to_screen(0.0, extent),
+                1,
+            )
 
     def _draw_vehicle(
         self,
@@ -327,6 +351,10 @@ class PygameRenderer:
                 float(width[i]),
                 color=color,
             )
+            if self.show_ids:
+                sx, sy = self.world_to_screen(float(pos[i, 0]), float(pos[i, 1]))
+                label = self.font.render(str(i), True, (240, 240, 240))
+                self.screen.blit(label, (sx + 4, sy + 4))
 
         if self.show_observation and obs is not None:
             self._draw_observation(state, obs)
