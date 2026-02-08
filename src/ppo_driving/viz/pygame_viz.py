@@ -25,6 +25,10 @@ class PygameRenderer:
         trail_length: int = 60,
         trail_actor: int | None = None,
         trail_all: bool = False,
+        follow_actor: int | None = None,
+        zoom: float = 1.0,
+        show_velocity: bool = False,
+        velocity_scale: float = 0.5,
     ) -> None:
         pygame.init()
         self.road_map = road_map
@@ -43,6 +47,10 @@ class PygameRenderer:
         self.trail_length = max(1, int(trail_length))
         self.trail_actor = trail_actor
         self.trail_all = trail_all
+        self.follow_actor = follow_actor
+        self.zoom = float(zoom)
+        self.show_velocity = show_velocity
+        self.velocity_scale = float(velocity_scale)
         self._trail_history: dict[int, list[tuple[float, float]]] = {}
 
         self.center, self.scale = self._infer_view()
@@ -72,7 +80,20 @@ class PygameRenderer:
         else:
             center = (0.0, 0.0)
             scale = min(w, h) / 100.0
-        return center, scale
+        return center, scale * self.zoom
+
+    def _update_follow_center(self, state: VehicleState) -> None:
+        if self.follow_actor is None:
+            return
+        if state.pos.ndim != 3:
+            return
+        actor = self.follow_actor
+        if actor < 0 or actor >= state.pos.shape[1]:
+            return
+        if not bool(state.active[0, actor].detach().cpu()):
+            return
+        pos = state.pos[0, actor].detach().cpu()
+        self.center = (float(pos[0]), float(pos[1]))
 
     def close(self) -> None:
         pygame.quit()
@@ -330,10 +351,12 @@ class PygameRenderer:
                 self.close()
                 return False
 
+        self._update_follow_center(state)
         self._draw_map()
         # Render first scenario
         pos = state.pos[0].detach().cpu()
         heading = state.heading[0].detach().cpu()
+        speed = state.speed[0].detach().cpu()
         length = state.length[0].detach().cpu()
         width = state.width[0].detach().cpu()
         active = state.active[0].detach().cpu()
@@ -390,6 +413,12 @@ class PygameRenderer:
                 float(width[i]),
                 color=color,
             )
+            if self.show_velocity:
+                vx = math.cos(float(heading[i])) * float(speed[i]) * self.velocity_scale
+                vy = math.sin(float(heading[i])) * float(speed[i]) * self.velocity_scale
+                start = self.world_to_screen(float(pos[i, 0]), float(pos[i, 1]))
+                end = self.world_to_screen(float(pos[i, 0]) + vx, float(pos[i, 1]) + vy)
+                pygame.draw.line(self.screen, (120, 220, 120), start, end, 2)
             if self.show_ids:
                 sx, sy = self.world_to_screen(float(pos[i, 0]), float(pos[i, 1]))
                 label = self.font.render(str(i), True, (240, 240, 240))

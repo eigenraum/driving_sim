@@ -104,6 +104,7 @@ def test_text_renderer_grid_and_legend() -> None:
         height=10,
         show_grid=True,
         grid_step=4,
+        grid_char="*",
         show_centerline=True,
         show_axes=True,
         show_ids=True,
@@ -127,5 +128,5 @@ def test_text_renderer_grid_and_legend() -> None:
 
     text = renderer.render(state, clear=False)
     legend = renderer.legend()
-    assert "," in text
+    assert "*" in text
     assert "legend:" in legend

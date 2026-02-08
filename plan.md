@@ -1,6 +1,18 @@
 # Plan
 
 ## Recently Implemented Ideas
+- Added pygame follow-camera support for an actor.
+- Added pygame zoom control and velocity vector overlays.
+- Added pygame render throttling via `--render-every`.
+- Added render snapshot sequences with step-based filenames.
+- Added text snapshot sequences with step-based filenames.
+- Added CLI reward breakdown summaries and JSON output.
+- Added CLI observation summary JSON with mean/std.
+- Added CLI trajectory CSV export with actor selection.
+- Added CLI text grid character customization.
+- Added CLI map bounds output for quick inspection.
+- Added CLI step sleep to slow down simulation loops.
+- Added text renderer legend/bounds integration for better debugging.
 - Added CLI summaries with optional JSON export.
 - Added CLI state load/save for reproducible sim starts.
 - Added text legend output for glyph decoding.

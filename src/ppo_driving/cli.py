@@ -2,10 +2,13 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import csv
 import json
 import math
 import sys
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TextIO
 
 import torch
@@ -150,6 +153,12 @@ def _print_map_info(road_map: BaseMap) -> None:
         )
 
 
+def _print_map_bounds(road_map: BaseMap) -> None:
+    renderer = TextRenderer(road_map)
+    min_x, max_x, min_y, max_y = renderer.bounds
+    print(f"bounds=({min_x:.1f},{max_x:.1f},{min_y:.1f},{max_y:.1f})")
+
+
 def summarize(step: int, reward: torch.Tensor, state_speed: torch.Tensor) -> str:
     r = reward.mean().item()
     v = state_speed.mean().item()
@@ -208,9 +217,55 @@ class SummaryStats:
     speed_sum: float = 0.0
     active_sum: float = 0.0
     steps: int = 0
+    breakdown_sum: dict[str, float] = field(default_factory=dict)
+    breakdown_count: dict[str, int] = field(default_factory=dict)
 
 
-def _summary_update(stats: SummaryStats, result, state: VehicleState) -> None:
+@dataclass
+class ObsSummary:
+    count: int = 0
+    mean: torch.Tensor | None = None
+    m2: torch.Tensor | None = None
+
+    def update(self, values: torch.Tensor) -> None:
+        if values.numel() == 0:
+            return
+        if values.ndim == 1:
+            values = values.unsqueeze(0)
+        batch_count = values.shape[0]
+        batch_mean = values.mean(dim=0)
+        batch_var = values.var(dim=0, unbiased=False)
+        if self.mean is None:
+            self.mean = batch_mean
+            self.m2 = batch_var * batch_count
+            self.count = batch_count
+            return
+        total_count = self.count + batch_count
+        delta = batch_mean - self.mean
+        new_mean = self.mean + delta * (batch_count / total_count)
+        self.m2 = (
+            self.m2
+            + batch_var * batch_count
+            + delta * delta * (self.count * batch_count / total_count)
+        )
+        self.mean = new_mean
+        self.count = total_count
+
+    def summary(self) -> dict[str, list[float]]:
+        if self.mean is None or self.m2 is None or self.count <= 0:
+            return {}
+        variance = self.m2 / self.count
+        std = torch.sqrt(torch.clamp(variance, min=0.0))
+        return {
+            "mean": self.mean.detach().cpu().tolist(),
+            "std": std.detach().cpu().tolist(),
+            "count": float(self.count),
+        }
+
+
+def _summary_update(
+    stats: SummaryStats, result, state: VehicleState, include_breakdown: bool
+) -> None:
     stats.reward_sum += float(result.reward.mean().item())
     stats.offroad_sum += float(result.info["offroad"].float().mean().item())
     stats.collision_sum += float(result.info["collision"].float().mean().item())
@@ -220,12 +275,19 @@ def _summary_update(stats: SummaryStats, result, state: VehicleState) -> None:
     stats.speed_sum += mean_speed
     stats.active_sum += active_count
     stats.steps += 1
+    if include_breakdown:
+        for key, value in result.info.items():
+            if not isinstance(value, torch.Tensor):
+                continue
+            mean_val = float(value.float().mean().item())
+            stats.breakdown_sum[key] = stats.breakdown_sum.get(key, 0.0) + mean_val
+            stats.breakdown_count[key] = stats.breakdown_count.get(key, 0) + 1
 
 
-def _summary_report(stats: SummaryStats) -> dict[str, float]:
+def _summary_report(stats: SummaryStats) -> dict[str, object]:
     if stats.steps <= 0:
         return {}
-    return {
+    report = {
         "mean_reward": stats.reward_sum / stats.steps,
         "offroad_rate": stats.offroad_sum / stats.steps,
         "collision_rate": stats.collision_sum / stats.steps,
@@ -233,6 +295,14 @@ def _summary_report(stats: SummaryStats) -> dict[str, float]:
         "mean_active": stats.active_sum / stats.steps,
         "steps": float(stats.steps),
     }
+    breakdown = {}
+    for key, total in stats.breakdown_sum.items():
+        count = stats.breakdown_count.get(key, 0)
+        if count:
+            breakdown[key] = total / count
+    if breakdown:
+        report["reward_breakdown"] = breakdown
+    return report
 
 
 def _state_to_device(state: VehicleState, device: torch.device) -> VehicleState:
@@ -280,6 +350,12 @@ def run_steps(
     dump_handle: TextIO | None,
     dump_obs_handle: TextIO | None,
     stats: SummaryStats | None,
+    obs_summary: ObsSummary | None,
+    trajectory_writer: csv.writer | None,
+    trajectory_actor: int | None,
+    render_snapshot_dir: Path | None,
+    text_snapshot_dir: Path | None,
+    include_breakdown: bool,
 ) -> tuple[VehicleState, bool, int, SummaryStats | None, str | None]:
     legend_shown = False
     last_text = None
@@ -287,8 +363,9 @@ def run_steps(
         result = sim.step(state)
         state = result.state
         if stats is not None:
-            _summary_update(stats, result, state)
-        if renderer is not None:
+            _summary_update(stats, result, state, include_breakdown)
+        render_now = renderer is not None and (args.render_every <= 1 or k % args.render_every == 0)
+        if render_now:
             info_text = None
             if debug or args.render_hud:
                 offroad = float(result.info["offroad"].float().mean().item())
@@ -312,6 +389,11 @@ def run_steps(
                 offroad_mask=result.info["offroad"],
             ):
                 return state, False, episode_steps, stats, last_text
+            if render_snapshot_dir is not None and (
+                args.render_snapshot_every <= 1 or k % args.render_snapshot_every == 0
+            ):
+                frame_path = render_snapshot_dir / f"frame_{k:06d}.png"
+                renderer.save_frame(str(frame_path))
         if text_renderer is not None and (args.text_every <= 1 or k % args.text_every == 0):
             header_lines = []
             if args.text_stats:
@@ -352,6 +434,12 @@ def run_steps(
             )
             last_text = text
             print(text, flush=True)
+            if text_snapshot_dir is not None and (
+                args.text_snapshot_every <= 1 or k % args.text_snapshot_every == 0
+            ):
+                text_path = text_snapshot_dir / f"text_{k:06d}.txt"
+                with open(text_path, "w", encoding="utf-8") as handle:
+                    handle.write(text)
         if args.obs_stats and (args.obs_stats_every <= 1 or k % args.obs_stats_every == 0):
             obs = result.obs
             obs_actor = args.obs_actor
@@ -401,6 +489,34 @@ def run_steps(
             }
             dump_obs_handle.write(json.dumps(record) + "\n")
             dump_obs_handle.flush()
+        if trajectory_writer is not None and (
+            args.trajectory_every <= 1 or k % args.trajectory_every == 0
+        ):
+            actor = trajectory_actor
+            if actor is None:
+                actor = args.obs_actor if args.obs_actor is not None else 0
+            if 0 <= actor < state.pos.shape[1]:
+                row = [
+                    k,
+                    episode_steps,
+                    actor,
+                    float(state.pos[0, actor, 0].item()),
+                    float(state.pos[0, actor, 1].item()),
+                    float(state.heading[0, actor].item()),
+                    float(state.speed[0, actor].item()),
+                    bool(state.active[0, actor].item()),
+                    float(result.info["offroad"][0, actor].item()),
+                    float(result.info["collision"][0, actor].item()),
+                ]
+                trajectory_writer.writerow(row)
+        if obs_summary is not None:
+            obs = result.obs
+            actor = args.obs_summary_actor
+            if actor is not None and 0 <= actor < obs.shape[1]:
+                obs_sample = obs[0, actor]
+                obs_summary.update(obs_sample.detach())
+            else:
+                obs_summary.update(obs[0].reshape(-1, obs.shape[-1]).detach())
         episode_steps += 1
         done_mask = result.info["offroad"].bool() | result.info["collision"].bool()
         if args.auto_reset and done_mask.any():
@@ -412,6 +528,8 @@ def run_steps(
             episode_steps = 0
         if debug and renderer is None:
             print(summarize(k, result.reward, state.speed))
+        if args.step_sleep > 0:
+            time.sleep(args.step_sleep)
     return state, True, episode_steps, stats, last_text
 
 
@@ -563,6 +681,12 @@ def interactive_loop(
                 dump_handle,
                 dump_obs_handle,
                 None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                False,
             )
             step_counter += arg
             if not ok:
@@ -597,11 +721,19 @@ def main() -> None:
     parser.add_argument("--render-hud", action="store_true")
     parser.add_argument("--render-width", type=int, default=None)
     parser.add_argument("--render-height", type=int, default=None)
+    parser.add_argument("--render-zoom", type=float, default=1.0)
+    parser.add_argument("--render-follow", action="store_true")
+    parser.add_argument("--render-follow-actor", type=int, default=None)
     parser.add_argument("--render-trails", action="store_true")
     parser.add_argument("--render-trail-length", type=int, default=60)
     parser.add_argument("--render-trail-actor", type=int, default=None)
     parser.add_argument("--render-trail-all", action="store_true")
+    parser.add_argument("--render-velocity", action="store_true")
+    parser.add_argument("--render-velocity-scale", type=float, default=0.5)
+    parser.add_argument("--render-every", type=int, default=1)
     parser.add_argument("--render-snapshot", default=None)
+    parser.add_argument("--render-snapshot-dir", default=None)
+    parser.add_argument("--render-snapshot-every", type=int, default=50)
     parser.add_argument("--text-render", action="store_true")
     parser.add_argument("--text-width", type=int, default=80)
     parser.add_argument("--text-height", type=int, default=40)
@@ -618,8 +750,11 @@ def main() -> None:
     parser.add_argument("--text-ids", action="store_true")
     parser.add_argument("--text-grid", action="store_true")
     parser.add_argument("--text-grid-step", type=int, default=5)
+    parser.add_argument("--text-grid-char", default=",")
     parser.add_argument("--text-bounds", action="store_true")
     parser.add_argument("--text-snapshot", default=None)
+    parser.add_argument("--text-snapshot-dir", default=None)
+    parser.add_argument("--text-snapshot-every", type=int, default=50)
     parser.add_argument("--dump-state", default=None)
     parser.add_argument("--dump-every", type=int, default=1)
     parser.add_argument("--dump-obs", default=None)
@@ -629,9 +764,16 @@ def main() -> None:
     parser.add_argument("--max-episode-steps", type=int, default=0)
     parser.add_argument("--obs-stats", action="store_true")
     parser.add_argument("--obs-stats-every", type=int, default=1)
+    parser.add_argument("--obs-summary-json", default=None)
+    parser.add_argument("--obs-summary-actor", type=int, default=None)
     parser.add_argument("--summary", action="store_true")
     parser.add_argument("--no-summary", dest="summary", action="store_false")
     parser.add_argument("--summary-json", default=None)
+    parser.add_argument("--reward-breakdown", action="store_true")
+    parser.add_argument("--reward-breakdown-json", default=None)
+    parser.add_argument("--trajectory-csv", default=None)
+    parser.add_argument("--trajectory-every", type=int, default=1)
+    parser.add_argument("--trajectory-actor", type=int, default=None)
     parser.add_argument("--load-state", default=None)
     parser.add_argument("--save-state", default=None)
     parser.add_argument("--policy", default="constant", choices=["constant", "yield", "lane-keep"])
@@ -641,6 +783,7 @@ def main() -> None:
         "--scenario", default="random", choices=["random", "merge", "four_way", "ring", "outbound"]
     )
     parser.add_argument("--map-info", action="store_true")
+    parser.add_argument("--map-bounds", action="store_true")
     parser.add_argument("--target-speed", type=float, default=8.0)
     parser.add_argument(
         "--reward-mode",
@@ -649,10 +792,19 @@ def main() -> None:
     )
     parser.add_argument("--debug", action="store_true")
     parser.add_argument("--interactive", action="store_true")
+    parser.add_argument("--step-sleep", type=float, default=0.0)
     parser.set_defaults(summary=True)
 
     defaults = {action.dest: action.default for action in parser._actions}
     args = parser.parse_args()
+
+    args.render_every = max(1, int(args.render_every))
+    args.render_snapshot_every = max(1, int(args.render_snapshot_every))
+    args.text_snapshot_every = max(1, int(args.text_snapshot_every))
+    args.trajectory_every = max(1, int(args.trajectory_every))
+    args.step_sleep = max(0.0, float(args.step_sleep))
+    if args.reward_breakdown_json:
+        args.reward_breakdown = True
 
     config = SimulationConfig()
     if args.config:
@@ -701,6 +853,14 @@ def main() -> None:
         if follow_actor is None:
             follow_actor = args.obs_actor if args.obs_actor is not None else 0
 
+    if args.render_follow_actor is not None:
+        args.render_follow = True
+    render_follow_actor = None
+    if args.render_follow:
+        render_follow_actor = args.render_follow_actor
+        if render_follow_actor is None:
+            render_follow_actor = args.obs_actor if args.obs_actor is not None else 0
+
     def make_policy(road_map: BaseMap, name: str):
         if name == "yield":
             return RoundaboutYieldPolicy(
@@ -740,6 +900,10 @@ def main() -> None:
             trail_length=args.render_trail_length,
             trail_actor=args.render_trail_actor,
             trail_all=args.render_trail_all,
+            follow_actor=render_follow_actor,
+            zoom=args.render_zoom,
+            show_velocity=args.render_velocity,
+            velocity_scale=args.render_velocity_scale,
         )
 
     def make_text_renderer(road_map: BaseMap) -> TextRenderer | None:
@@ -757,6 +921,7 @@ def main() -> None:
             show_ids=args.text_ids,
             show_grid=args.text_grid,
             grid_step=args.text_grid_step,
+            grid_char=args.text_grid_char,
         )
 
     def build_session(map_name: str, policy_name: str, scenario_name: str) -> InteractiveSession:
@@ -796,13 +961,17 @@ def main() -> None:
             text_renderer=text_renderer,
         )
 
-    if args.map_info:
+    if args.map_info or args.map_bounds:
         road_map = build_map(args.map, config)
-        _print_map_info(road_map)
+        if args.map_info:
+            _print_map_info(road_map)
+        if args.map_bounds:
+            _print_map_bounds(road_map)
         return
 
     dump_handle = None
     dump_obs_handle = None
+    trajectory_writer = None
     stack = contextlib.ExitStack()
     if args.dump_state:
         dump_handle = stack.enter_context(
@@ -812,6 +981,38 @@ def main() -> None:
         dump_obs_handle = stack.enter_context(
             open(args.dump_obs, "a", encoding="utf-8")  # noqa: SIM115
         )
+    if args.trajectory_csv:
+        traj_handle = stack.enter_context(
+            open(args.trajectory_csv, "a", encoding="utf-8", newline="")  # noqa: SIM115
+        )
+        trajectory_writer = csv.writer(traj_handle)
+        if traj_handle.tell() == 0:
+            trajectory_writer.writerow(
+                [
+                    "step",
+                    "episode_step",
+                    "actor",
+                    "x",
+                    "y",
+                    "heading",
+                    "speed",
+                    "active",
+                    "offroad",
+                    "collision",
+                ]
+            )
+
+    render_snapshot_dir = None
+    if args.render_snapshot_dir:
+        render_snapshot_dir = Path(args.render_snapshot_dir)
+        render_snapshot_dir.mkdir(parents=True, exist_ok=True)
+    text_snapshot_dir = None
+    if args.text_snapshot_dir:
+        text_snapshot_dir = Path(args.text_snapshot_dir)
+        text_snapshot_dir.mkdir(parents=True, exist_ok=True)
+
+    obs_summary = ObsSummary() if args.obs_summary_json else None
+    include_breakdown = bool(args.reward_breakdown or args.reward_breakdown_json)
 
     session = build_session(args.map, args.policy, args.scenario)
     if args.load_state:
@@ -850,6 +1051,12 @@ def main() -> None:
             dump_handle,
             dump_obs_handle,
             stats,
+            obs_summary,
+            trajectory_writer,
+            args.trajectory_actor,
+            render_snapshot_dir,
+            text_snapshot_dir,
+            include_breakdown,
         )
         if session.renderer is not None and args.render_snapshot:
             session.renderer.save_frame(args.render_snapshot)
@@ -871,9 +1078,18 @@ def main() -> None:
                 f"mean_speed={report['mean_speed']:.2f}",
                 f"mean_active={report['mean_active']:.1f}",
             )
+            if args.reward_breakdown and "reward_breakdown" in report:
+                for key, value in sorted(report["reward_breakdown"].items()):
+                    print(f"reward_{key}={value:.4f}")
         if report and args.summary_json:
             with open(args.summary_json, "w", encoding="utf-8") as handle:
                 json.dump(report, handle, indent=2)
+        if report and args.reward_breakdown_json:
+            with open(args.reward_breakdown_json, "w", encoding="utf-8") as handle:
+                json.dump(report.get("reward_breakdown", {}), handle, indent=2)
+    if obs_summary is not None and args.obs_summary_json:
+        with open(args.obs_summary_json, "w", encoding="utf-8") as handle:
+            json.dump(obs_summary.summary(), handle, indent=2)
     if args.save_state:
         _save_state(
             args.save_state,
