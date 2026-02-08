@@ -4,7 +4,7 @@ import math
 
 import torch
 from ppo_driving.core.config import RayObservationConfig
-from ppo_driving.core.maps import StraightMap
+from ppo_driving.core.maps import RoundaboutMap, StraightMap
 from ppo_driving.core.observation import RayObservationModel
 from ppo_driving.core.state import VehicleState
 
@@ -92,3 +92,29 @@ def test_ray_vehicle_hit_distance() -> None:
     assert abs(float(vehicle_hits[1]) - 8.0) < 1e-3
     assert float(vehicle_hits[0]) == ray_cfg.max_range
     assert float(vehicle_hits[2]) == ray_cfg.max_range
+
+
+def test_roundabout_ray_hits_arm_end() -> None:
+    ray_cfg = RayObservationConfig(
+        num_rays=1,
+        fov=0.0,
+        max_range=100.0,
+        include_speed=False,
+        normalize=False,
+    )
+    road_map = RoundaboutMap(radius=10.0, lane_width=4.0, arm_length=20.0, arm_lanes=2)
+    model = RayObservationModel(ray_cfg, road_map)
+
+    pos = torch.tensor([[[12.0, 2.0]]])
+    heading = torch.tensor([[0.0]])
+    speed = torch.tensor([[0.0]])
+    length = torch.tensor([[4.0]])
+    width = torch.tensor([[2.0]])
+    active = torch.tensor([[True]])
+    state = VehicleState(
+        pos=pos, heading=heading, speed=speed, length=length, width=width, active=active
+    )
+
+    obs = model.compute(state)
+    boundary = obs[0, 0, 1]
+    torch.testing.assert_close(boundary, torch.tensor(18.0))

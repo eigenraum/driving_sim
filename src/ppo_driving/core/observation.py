@@ -3,7 +3,7 @@ from __future__ import annotations
 import torch
 
 from .config import ObservationConfig, RayObservationConfig
-from .maps import BaseMap, CircleMap, StraightMap
+from .maps import BaseMap, CircleMap, RoundaboutMap, StraightMap
 from .relations import compute_preceding
 from .state import VehicleState
 from .utils import unit_vector, wrap_angle
@@ -209,6 +209,8 @@ class RayObservationModel(ObservationModelBase):
             return self._ray_straight_boundaries(state, ray_dirs)
         if isinstance(self.road_map, CircleMap):
             return self._ray_circle_boundaries(state, ray_dirs)
+        if isinstance(self.road_map, RoundaboutMap):
+            return self._ray_roundabout_boundaries(state, ray_dirs)
         return torch.full(ray_dirs.shape[:-1], self.config.max_range, device=ray_dirs.device)
 
     def _ray_straight_boundaries(self, state: VehicleState, ray_dirs: torch.Tensor) -> torch.Tensor:
@@ -259,6 +261,98 @@ class RayObservationModel(ObservationModelBase):
         hit = (d2 <= r2) & (t >= 0)
         t = torch.where(hit, t, torch.full_like(t, float("inf")))
         return t
+
+    def _ray_roundabout_boundaries(
+        self, state: VehicleState, ray_dirs: torch.Tensor
+    ) -> torch.Tensor:
+        pos = state.pos
+        pos_expanded = pos.unsqueeze(-2)
+        inner = self.road_map.radius - (self.road_map.lane_width / 2.0)
+        outer = self.road_map.radius + (self.road_map.lane_width / 2.0)
+
+        dist_inner = self._ray_circle_intersection(pos_expanded, ray_dirs, inner)
+        dist_outer = self._ray_circle_intersection(pos_expanded, ray_dirs, outer)
+
+        x0 = pos[..., 0].unsqueeze(-1)
+        y0 = pos[..., 1].unsqueeze(-1)
+        dx = ray_dirs[..., 0]
+        dy = ray_dirs[..., 1]
+
+        arm_half = self.road_map.arm_width / 2.0
+        r = self.road_map.radius
+        arm = self.road_map.arm_length
+
+        eps = 1e-6
+        dx_safe = torch.where(torch.abs(dx) < eps, torch.full_like(dx, eps), dx)
+        dy_safe = torch.where(torch.abs(dy) < eps, torch.full_like(dy, eps), dy)
+
+        def vertical(x_line: float, y_min: float, y_max: float) -> torch.Tensor:
+            t = (x_line - x0) / dx_safe
+            y_hit = y0 + t * dy
+            hit = (t >= 0) & (y_hit >= y_min) & (y_hit <= y_max)
+            return torch.where(hit, t, torch.full_like(t, float("inf")))
+
+        def horizontal(y_line: float, x_min: float, x_max: float) -> torch.Tensor:
+            t = (y_line - y0) / dy_safe
+            x_hit = x0 + t * dx
+            hit = (t >= 0) & (x_hit >= x_min) & (x_hit <= x_max)
+            return torch.where(hit, t, torch.full_like(t, float("inf")))
+
+        # Arm side boundaries
+        east_top = horizontal(arm_half, r, r + arm)
+        east_bottom = horizontal(-arm_half, r, r + arm)
+        west_top = horizontal(arm_half, -r - arm, -r)
+        west_bottom = horizontal(-arm_half, -r - arm, -r)
+        north_left = vertical(-arm_half, r, r + arm)
+        north_right = vertical(arm_half, r, r + arm)
+        south_left = vertical(-arm_half, -r - arm, -r)
+        south_right = vertical(arm_half, -r - arm, -r)
+
+        # Arm end caps
+        east_end = vertical(r + arm, -arm_half, arm_half)
+        west_end = vertical(-r - arm, -arm_half, arm_half)
+        north_end = horizontal(r + arm, -arm_half, arm_half)
+        south_end = horizontal(-r - arm, -arm_half, arm_half)
+
+        # Remove ring hits inside arm openings
+        def mask_opening(dist: torch.Tensor) -> torch.Tensor:
+            x_hit = x0 + dist * dx
+            y_hit = y0 + dist * dy
+            opening = (
+                ((x_hit >= 0) & (torch.abs(y_hit) <= arm_half))
+                | ((x_hit <= 0) & (torch.abs(y_hit) <= arm_half))
+                | ((y_hit >= 0) & (torch.abs(x_hit) <= arm_half))
+                | ((y_hit <= 0) & (torch.abs(x_hit) <= arm_half))
+            )
+            return torch.where(opening, torch.full_like(dist, float("inf")), dist)
+
+        dist_inner = mask_opening(dist_inner)
+        dist_outer = mask_opening(dist_outer)
+
+        dist = torch.min(
+            torch.stack(
+                [
+                    dist_inner,
+                    dist_outer,
+                    east_top,
+                    east_bottom,
+                    west_top,
+                    west_bottom,
+                    north_left,
+                    north_right,
+                    south_left,
+                    south_right,
+                    east_end,
+                    west_end,
+                    north_end,
+                    south_end,
+                ],
+                dim=0,
+            ),
+            dim=0,
+        ).values
+        dist = torch.where(torch.isfinite(dist), dist, torch.full_like(dist, self.config.max_range))
+        return dist
 
 
 ObservationModel = FeatureObservationModel
