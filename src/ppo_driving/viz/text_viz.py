@@ -21,6 +21,9 @@ class TextRenderer:
         follow_margin: float = 20.0,
         show_axes: bool = False,
         show_ids: bool = False,
+        show_grid: bool = False,
+        grid_step: int = 5,
+        grid_char: str = ",",
     ) -> None:
         self.road_map = road_map
         self.width = max(10, int(width))
@@ -32,6 +35,9 @@ class TextRenderer:
         self.follow_margin = float(follow_margin)
         self.show_axes = show_axes
         self.show_ids = show_ids
+        self.show_grid = show_grid
+        self.grid_step = max(1, int(grid_step))
+        self.grid_char = grid_char[:1] if grid_char else ","
         self.bounds = self._infer_bounds()
 
     def _infer_bounds(self) -> tuple[float, float, float, float]:
@@ -81,6 +87,23 @@ class TextRenderer:
         y = float(pos[1])
         return x - margin, x + margin, y - margin, y + margin
 
+    def bounds_for_state(
+        self, state: VehicleState, actor: int | None
+    ) -> tuple[float, float, float, float]:
+        return self._bounds_for_state(state, actor)
+
+    def legend(self) -> str:
+        parts = ["legend:", ".=road", "#=boundary", "A=actor", "X=collision", "!=offroad"]
+        if self.show_centerline:
+            parts.append(":=centerline")
+        if self.show_ids:
+            parts.append("0-9=ids")
+        if self.show_axes:
+            parts.append("|/-=axes")
+        if self.show_grid:
+            parts.append(f"{self.grid_char}=grid")
+        return " ".join(parts)
+
     def render(
         self,
         state: VehicleState,
@@ -119,6 +142,16 @@ class TextRenderer:
                     grid[r][c] = "#"
                 if centerline_list[r][c] and grid[r][c] == ".":
                     grid[r][c] = ":"
+
+        if self.show_grid:
+            for r in range(0, self.height, self.grid_step):
+                for c in range(self.width):
+                    if grid[r][c] == " ":
+                        grid[r][c] = self.grid_char
+            for c in range(0, self.width, self.grid_step):
+                for r in range(self.height):
+                    if grid[r][c] == " ":
+                        grid[r][c] = self.grid_char
 
         if self.show_axes:
             col0 = None

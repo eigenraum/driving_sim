@@ -94,3 +94,38 @@ def test_text_renderer_axes_and_ids() -> None:
     assert "+" in text
     assert "0" in text
     assert "1" in text
+
+
+def test_text_renderer_grid_and_legend() -> None:
+    road_map = StraightMap(length=20.0, lane_width=6.0)
+    renderer = TextRenderer(
+        road_map,
+        width=20,
+        height=10,
+        show_grid=True,
+        grid_step=4,
+        show_centerline=True,
+        show_axes=True,
+        show_ids=True,
+    )
+
+    pos = torch.tensor([[[5.0, 0.0]]])
+    heading = torch.tensor([[0.0]])
+    speed = torch.tensor([[0.0]])
+    length = torch.tensor([[4.5]])
+    width = torch.tensor([[2.0]])
+    active = torch.tensor([[True]])
+
+    state = VehicleState(
+        pos=pos,
+        heading=heading,
+        speed=speed,
+        length=length,
+        width=width,
+        active=active,
+    )
+
+    text = renderer.render(state, clear=False)
+    legend = renderer.legend()
+    assert "," in text
+    assert "legend:" in legend

@@ -21,6 +21,10 @@ class PygameRenderer:
         ray_config: RayObservationConfig | None = None,
         show_axes: bool = False,
         show_ids: bool = False,
+        show_trails: bool = False,
+        trail_length: int = 60,
+        trail_actor: int | None = None,
+        trail_all: bool = False,
     ) -> None:
         pygame.init()
         self.road_map = road_map
@@ -35,6 +39,11 @@ class PygameRenderer:
         self.ray_config = ray_config
         self.show_axes = show_axes
         self.show_ids = show_ids
+        self.show_trails = show_trails
+        self.trail_length = max(1, int(trail_length))
+        self.trail_actor = trail_actor
+        self.trail_all = trail_all
+        self._trail_history: dict[int, list[tuple[float, float]]] = {}
 
         self.center, self.scale = self._infer_view()
         self.font = pygame.font.SysFont("Arial", 14)
@@ -334,6 +343,36 @@ class PygameRenderer:
         offroad = None
         if offroad_mask is not None:
             offroad = offroad_mask[0].detach().cpu().bool().tolist()
+
+        if self.show_trails:
+            if self.trail_all:
+                indices = [i for i in range(pos.shape[0]) if bool(active[i])]
+            else:
+                trail_actor = self.trail_actor
+                if trail_actor is None:
+                    trail_actor = self.obs_actor if self.obs_actor is not None else 0
+                if trail_actor is None or not (0 <= trail_actor < pos.shape[0]):
+                    indices = []
+                else:
+                    indices = [trail_actor]
+                history = self._trail_history.get(trail_actor, [])
+                if indices:
+                    self._trail_history = {trail_actor: history}
+                else:
+                    self._trail_history = {}
+            for i in indices:
+                if not bool(active[i]):
+                    continue
+                history = self._trail_history.setdefault(i, [])
+                history.append((float(pos[i, 0]), float(pos[i, 1])))
+                if len(history) > self.trail_length:
+                    history.pop(0)
+            for _idx, history in self._trail_history.items():
+                if len(history) < 2:
+                    continue
+                color = (80, 120, 200) if self.trail_all else (255, 200, 0)
+                points = [self.world_to_screen(x, y) for x, y in history]
+                pygame.draw.lines(self.screen, color, False, points, 2)
 
         for i in range(pos.shape[0]):
             if not bool(active[i]):

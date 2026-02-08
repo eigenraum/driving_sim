@@ -1,6 +1,18 @@
 # Plan
 
 ## Recently Implemented Ideas
+- Added CLI summaries with optional JSON export.
+- Added CLI state load/save for reproducible sim starts.
+- Added text legend output for glyph decoding.
+- Added text grid overlay for spatial debugging.
+- Added text bounds header to inspect camera framing.
+- Added text snapshot export for offline inspection.
+- Added pygame trail rendering for motion debugging.
+- Added pygame trail actor selection and length control.
+- Added pygame HUD overlay for quick stats.
+- Added configurable render window size in the CLI.
+- Added render trail-all toggle for multi-vehicle visualization.
+- Added text renderer tests for grid and legend.
 - Added CLI observation statistics output with configurable frequency.
 - Added JSONL observation dumps for offline debugging.
 - Added per-actor selection for observation dumps.

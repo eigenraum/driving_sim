@@ -200,6 +200,74 @@ class InteractiveSession:
     text_renderer: TextRenderer | None
 
 
+@dataclass
+class SummaryStats:
+    reward_sum: float = 0.0
+    offroad_sum: float = 0.0
+    collision_sum: float = 0.0
+    speed_sum: float = 0.0
+    active_sum: float = 0.0
+    steps: int = 0
+
+
+def _summary_update(stats: SummaryStats, result, state: VehicleState) -> None:
+    stats.reward_sum += float(result.reward.mean().item())
+    stats.offroad_sum += float(result.info["offroad"].float().mean().item())
+    stats.collision_sum += float(result.info["collision"].float().mean().item())
+    active = state.active.float()
+    active_count = float(active.sum().item())
+    mean_speed = float((state.speed * active).sum().item() / max(active_count, 1.0))
+    stats.speed_sum += mean_speed
+    stats.active_sum += active_count
+    stats.steps += 1
+
+
+def _summary_report(stats: SummaryStats) -> dict[str, float]:
+    if stats.steps <= 0:
+        return {}
+    return {
+        "mean_reward": stats.reward_sum / stats.steps,
+        "offroad_rate": stats.offroad_sum / stats.steps,
+        "collision_rate": stats.collision_sum / stats.steps,
+        "mean_speed": stats.speed_sum / stats.steps,
+        "mean_active": stats.active_sum / stats.steps,
+        "steps": float(stats.steps),
+    }
+
+
+def _state_to_device(state: VehicleState, device: torch.device) -> VehicleState:
+    state.pos = state.pos.to(device)
+    state.heading = state.heading.to(device)
+    state.speed = state.speed.to(device)
+    state.length = state.length.to(device)
+    state.width = state.width.to(device)
+    state.active = state.active.to(device)
+    if state.pref_time_gap is not None:
+        state.pref_time_gap = state.pref_time_gap.to(device)
+    if state.pref_distance is not None:
+        state.pref_distance = state.pref_distance.to(device)
+    if state.pref_acc_weight is not None:
+        state.pref_acc_weight = state.pref_acc_weight.to(device)
+    return state
+
+
+def _load_state(path: str, device: torch.device) -> VehicleState:
+    payload = torch.load(path, map_location=device)
+    state = payload["state"] if isinstance(payload, dict) and "state" in payload else payload
+    if not isinstance(state, VehicleState):
+        raise ValueError("Loaded state is not a VehicleState.")
+    return _state_to_device(state, device)
+
+
+def _save_state(path: str, state: VehicleState, config: SimulationConfig, meta: dict) -> None:
+    payload = {
+        "state": state,
+        "sim": config_to_dict(config),
+        "meta": meta,
+    }
+    torch.save(payload, path)
+
+
 def run_steps(
     sim: Simulator,
     state,
@@ -211,12 +279,28 @@ def run_steps(
     episode_steps: int,
     dump_handle: TextIO | None,
     dump_obs_handle: TextIO | None,
-) -> tuple[VehicleState, bool, int]:
+    stats: SummaryStats | None,
+) -> tuple[VehicleState, bool, int, SummaryStats | None, str | None]:
+    legend_shown = False
+    last_text = None
     for k in range(steps):
         result = sim.step(state)
         state = result.state
+        if stats is not None:
+            _summary_update(stats, result, state)
         if renderer is not None:
-            info_text = summarize(k, result.reward, state.speed) if debug else None
+            info_text = None
+            if debug or args.render_hud:
+                offroad = float(result.info["offroad"].float().mean().item())
+                collision = float(result.info["collision"].float().mean().item())
+                active = state.active.float()
+                active_count = float(active.sum().item())
+                mean_speed = float((state.speed * active).sum().item() / max(active_count, 1.0))
+                info_text = (
+                    f"step={k} mean_reward={result.reward.mean().item():.3f} "
+                    f"mean_speed={mean_speed:.2f} offroad={offroad:.2f} "
+                    f"collision={collision:.2f} active={int(active_count)}"
+                )
             obs = None
             if renderer.show_observation:
                 obs = sim.observation_model.compute(state)
@@ -227,9 +311,9 @@ def run_steps(
                 collision_mask=result.info["collision"],
                 offroad_mask=result.info["offroad"],
             ):
-                return state, False
+                return state, False, episode_steps, stats, last_text
         if text_renderer is not None and (args.text_every <= 1 or k % args.text_every == 0):
-            header = None
+            header_lines = []
             if args.text_stats:
                 offroad = float(result.info["offroad"].float().mean().item())
                 collision = float(result.info["collision"].float().mean().item())
@@ -247,6 +331,17 @@ def run_steps(
                 )
                 if yield_count is not None:
                     header = f"{header} yield={int(yield_count)}"
+                header_lines.append(header)
+            if args.text_bounds:
+                actor = text_renderer.follow_actor
+                if actor is None:
+                    actor = args.obs_actor
+                min_x, max_x, min_y, max_y = text_renderer.bounds_for_state(state, actor)
+                header_lines.append(f"bounds=({min_x:.1f},{max_x:.1f},{min_y:.1f},{max_y:.1f})")
+            if args.text_legend and not legend_shown:
+                header_lines.insert(0, text_renderer.legend())
+                legend_shown = True
+            header = "\n".join(header_lines) if header_lines else None
             text = text_renderer.render(
                 state,
                 actor=args.obs_actor,
@@ -255,6 +350,7 @@ def run_steps(
                 collision_mask=result.info["collision"],
                 offroad_mask=result.info["offroad"],
             )
+            last_text = text
             print(text, flush=True)
         if args.obs_stats and (args.obs_stats_every <= 1 or k % args.obs_stats_every == 0):
             obs = result.obs
@@ -316,7 +412,7 @@ def run_steps(
             episode_steps = 0
         if debug and renderer is None:
             print(summarize(k, result.reward, state.speed))
-    return state, True, episode_steps
+    return state, True, episode_steps, stats, last_text
 
 
 def interactive_loop(
@@ -455,7 +551,7 @@ def interactive_loop(
             )
             continue
         if cmd in {"step", "run"}:
-            session.state, ok, episode_steps = run_steps(
+            session.state, ok, episode_steps, _, _ = run_steps(
                 session.sim,
                 session.state,
                 arg,
@@ -466,6 +562,7 @@ def interactive_loop(
                 episode_steps,
                 dump_handle,
                 dump_obs_handle,
+                None,
             )
             step_counter += arg
             if not ok:
@@ -497,6 +594,13 @@ def main() -> None:
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument("--render-axes", action="store_true")
     parser.add_argument("--render-ids", action="store_true")
+    parser.add_argument("--render-hud", action="store_true")
+    parser.add_argument("--render-width", type=int, default=None)
+    parser.add_argument("--render-height", type=int, default=None)
+    parser.add_argument("--render-trails", action="store_true")
+    parser.add_argument("--render-trail-length", type=int, default=60)
+    parser.add_argument("--render-trail-actor", type=int, default=None)
+    parser.add_argument("--render-trail-all", action="store_true")
     parser.add_argument("--render-snapshot", default=None)
     parser.add_argument("--text-render", action="store_true")
     parser.add_argument("--text-width", type=int, default=80)
@@ -506,11 +610,16 @@ def main() -> None:
     parser.add_argument("--text-centerline-eps", type=float, default=0.25)
     parser.add_argument("--text-every", type=int, default=1)
     parser.add_argument("--text-stats", action="store_true")
+    parser.add_argument("--text-legend", action="store_true")
     parser.add_argument("--text-follow", action="store_true")
     parser.add_argument("--text-follow-actor", type=int, default=None)
     parser.add_argument("--text-follow-margin", type=float, default=20.0)
     parser.add_argument("--text-axes", action="store_true")
     parser.add_argument("--text-ids", action="store_true")
+    parser.add_argument("--text-grid", action="store_true")
+    parser.add_argument("--text-grid-step", type=int, default=5)
+    parser.add_argument("--text-bounds", action="store_true")
+    parser.add_argument("--text-snapshot", default=None)
     parser.add_argument("--dump-state", default=None)
     parser.add_argument("--dump-every", type=int, default=1)
     parser.add_argument("--dump-obs", default=None)
@@ -520,6 +629,11 @@ def main() -> None:
     parser.add_argument("--max-episode-steps", type=int, default=0)
     parser.add_argument("--obs-stats", action="store_true")
     parser.add_argument("--obs-stats-every", type=int, default=1)
+    parser.add_argument("--summary", action="store_true")
+    parser.add_argument("--no-summary", dest="summary", action="store_false")
+    parser.add_argument("--summary-json", default=None)
+    parser.add_argument("--load-state", default=None)
+    parser.add_argument("--save-state", default=None)
     parser.add_argument("--policy", default="constant", choices=["constant", "yield", "lane-keep"])
     parser.add_argument("--yield-time", type=float, default=None)
     parser.add_argument("--yield-distance", type=float, default=None)
@@ -535,6 +649,7 @@ def main() -> None:
     )
     parser.add_argument("--debug", action="store_true")
     parser.add_argument("--interactive", action="store_true")
+    parser.set_defaults(summary=True)
 
     defaults = {action.dest: action.default for action in parser._actions}
     args = parser.parse_args()
@@ -607,14 +722,24 @@ def main() -> None:
             raise ValueError("--render-obs requires --obs-actor to select a single actor.")
         if args.render_obs and args.obs_type != "ray":
             raise ValueError("--render-obs is only supported with --obs-type ray.")
+        window_size = (900, 900)
+        if args.render_width is not None or args.render_height is not None:
+            width = args.render_width or window_size[0]
+            height = args.render_height or window_size[1]
+            window_size = (width, height)
         return PygameRenderer(
             road_map,
+            window_size=window_size,
             fps=args.fps,
             show_observation=args.render_obs,
             obs_actor=args.obs_actor,
             ray_config=config.ray_observation if args.obs_type == "ray" else None,
             show_axes=args.render_axes,
             show_ids=args.render_ids,
+            show_trails=args.render_trails,
+            trail_length=args.render_trail_length,
+            trail_actor=args.render_trail_actor,
+            trail_all=args.render_trail_all,
         )
 
     def make_text_renderer(road_map: BaseMap) -> TextRenderer | None:
@@ -630,6 +755,8 @@ def main() -> None:
             follow_margin=args.text_follow_margin,
             show_axes=args.text_axes,
             show_ids=args.text_ids,
+            show_grid=args.text_grid,
+            grid_step=args.text_grid_step,
         )
 
     def build_session(map_name: str, policy_name: str, scenario_name: str) -> InteractiveSession:
@@ -687,6 +814,9 @@ def main() -> None:
         )
 
     session = build_session(args.map, args.policy, args.scenario)
+    if args.load_state:
+        session.state = _load_state(args.load_state, session.sim.device)
+        session.scenario_name = "loaded"
 
     if args.interactive:
         try:
@@ -705,8 +835,10 @@ def main() -> None:
             stack.close()
         return
 
+    stats = SummaryStats() if args.summary or args.summary_json else None
+    final_state = session.state
     try:
-        _, ok, _ = run_steps(
+        final_state, ok, _, stats, last_text = run_steps(
             session.sim,
             session.state,
             args.steps,
@@ -717,13 +849,38 @@ def main() -> None:
             0,
             dump_handle,
             dump_obs_handle,
+            stats,
         )
         if session.renderer is not None and args.render_snapshot:
             session.renderer.save_frame(args.render_snapshot)
+        if args.text_snapshot and last_text is not None:
+            with open(args.text_snapshot, "w", encoding="utf-8") as handle:
+                handle.write(last_text)
     finally:
         if session.renderer is not None:
             session.renderer.close()
         stack.close()
+    if stats is not None:
+        report = _summary_report(stats)
+        if report and args.summary:
+            print(
+                "summary",
+                f"mean_reward={report['mean_reward']:.3f}",
+                f"offroad_rate={report['offroad_rate']:.3f}",
+                f"collision_rate={report['collision_rate']:.3f}",
+                f"mean_speed={report['mean_speed']:.2f}",
+                f"mean_active={report['mean_active']:.1f}",
+            )
+        if report and args.summary_json:
+            with open(args.summary_json, "w", encoding="utf-8") as handle:
+                json.dump(report, handle, indent=2)
+    if args.save_state:
+        _save_state(
+            args.save_state,
+            final_state,
+            config,
+            {"map": session.map_name, "policy": session.policy_name},
+        )
     if not ok:
         sys.exit(1)
 
