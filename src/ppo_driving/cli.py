@@ -17,7 +17,13 @@ from ppo_driving.core.config import SimulationConfig
 from ppo_driving.core.config_loader import apply_config, load_yaml_config
 from ppo_driving.core.initialization import random_state
 from ppo_driving.core.maps import BaseMap, CircleMap, OvalMap, RoundaboutMap, StraightMap
-from ppo_driving.core.policy import ConstantSpeedPolicy, LaneKeepPolicy, RoundaboutYieldPolicy
+from ppo_driving.core.policy import (
+    ConstantSpeedPolicy,
+    LaneKeepPolicy,
+    NoisyPolicyWrapper,
+    RandomPolicy,
+    RoundaboutYieldPolicy,
+)
 from ppo_driving.core.rewards import RewardFunction
 from ppo_driving.core.simulator import Simulator
 from ppo_driving.core.state import VehicleState
@@ -197,6 +203,19 @@ def _reset_mask(sim: Simulator, state: VehicleState, mask: torch.Tensor | None) 
     return state
 
 
+def _apply_active_vehicles(state: VehicleState, count: int | None) -> VehicleState:
+    if count is None:
+        return state
+    count = max(0, int(count))
+    batch, num_vehicles = state.active.shape
+    mask = torch.zeros((batch, num_vehicles), device=state.active.device, dtype=torch.bool)
+    if count > 0:
+        mask[:, : min(count, num_vehicles)] = True
+    state.active = mask
+    state.speed = torch.where(mask, state.speed, torch.zeros_like(state.speed))
+    return state
+
+
 @dataclass
 class InteractiveSession:
     map_name: str
@@ -261,6 +280,13 @@ class ObsSummary:
             "std": std.detach().cpu().tolist(),
             "count": float(self.count),
         }
+
+
+@dataclass
+class ResetStats:
+    offroad: int = 0
+    collision: int = 0
+    max_steps: int = 0
 
 
 def _summary_update(
@@ -356,12 +382,24 @@ def run_steps(
     render_snapshot_dir: Path | None,
     text_snapshot_dir: Path | None,
     include_breakdown: bool,
+    reset_stats: ResetStats | None,
+    metrics_writer: csv.writer | None,
 ) -> tuple[VehicleState, bool, int, SummaryStats | None, str | None]:
     legend_shown = False
     last_text = None
     for k in range(steps):
         result = sim.step(state)
         state = result.state
+        if args.check_nan:
+            if not torch.isfinite(state.pos).all() or not torch.isfinite(state.heading).all():
+                raise ValueError("Non-finite values detected in state.")
+            if not torch.isfinite(state.speed).all():
+                raise ValueError("Non-finite values detected in state speed.")
+            if (
+                not torch.isfinite(result.action.accel).all()
+                or not torch.isfinite(result.action.steer).all()
+            ):
+                raise ValueError("Non-finite values detected in action.")
         if stats is not None:
             _summary_update(stats, result, state, include_breakdown)
         render_now = renderer is not None and (args.render_every <= 1 or k % args.render_every == 0)
@@ -457,6 +495,22 @@ def run_steps(
                 f"obs_stats step={k}{actor_label} mean={mean:.3f} min={min_val:.3f} "
                 f"max={max_val:.3f}"
             )
+        if args.action_stats and (args.action_stats_every <= 1 or k % args.action_stats_every == 0):
+            active = state.active.float()
+            active_count = float(active.sum().item())
+            accel = result.action.accel
+            steer = result.action.steer
+            mean_accel = float((accel * active).sum().item() / max(active_count, 1.0))
+            mean_steer = float((steer * active).sum().item() / max(active_count, 1.0))
+            min_accel = float(accel.min().item())
+            max_accel = float(accel.max().item())
+            min_steer = float(steer.min().item())
+            max_steer = float(steer.max().item())
+            print(
+                f"action_stats step={k} mean_accel={mean_accel:.3f} mean_steer={mean_steer:.3f} "
+                f"min_accel={min_accel:.3f} max_accel={max_accel:.3f} "
+                f"min_steer={min_steer:.3f} max_steer={max_steer:.3f}"
+            )
         if dump_handle is not None and (args.dump_every <= 1 or k % args.dump_every == 0):
             record = {
                 "step": k,
@@ -509,6 +563,23 @@ def run_steps(
                     float(result.info["collision"][0, actor].item()),
                 ]
                 trajectory_writer.writerow(row)
+        if metrics_writer is not None and (args.metrics_every <= 1 or k % args.metrics_every == 0):
+            offroad = float(result.info["offroad"].float().mean().item())
+            collision = float(result.info["collision"].float().mean().item())
+            active = state.active.float()
+            active_count = float(active.sum().item())
+            mean_speed = float((state.speed * active).sum().item() / max(active_count, 1.0))
+            metrics_writer.writerow(
+                [
+                    k,
+                    episode_steps,
+                    float(result.reward.mean().item()),
+                    offroad,
+                    collision,
+                    mean_speed,
+                    active_count,
+                ]
+            )
         if obs_summary is not None:
             obs = result.obs
             actor = args.obs_summary_actor
@@ -518,13 +589,28 @@ def run_steps(
             else:
                 obs_summary.update(obs[0].reshape(-1, obs.shape[-1]).detach())
         episode_steps += 1
-        done_mask = result.info["offroad"].bool() | result.info["collision"].bool()
-        if args.auto_reset and done_mask.any():
-            state = _reset_mask(sim, state, done_mask)
-            if bool(done_mask.all().item()):
+        offroad_mask = result.info["offroad"].bool()
+        collision_mask = result.info["collision"].bool()
+        reset_mask = torch.zeros_like(offroad_mask)
+        if args.reset_on_offroad:
+            reset_mask = reset_mask | offroad_mask
+        if args.reset_on_collision:
+            reset_mask = reset_mask | collision_mask
+        if args.auto_reset and reset_mask.any():
+            state = _reset_mask(sim, state, reset_mask)
+            state = _apply_active_vehicles(state, args.active_vehicles)
+            if reset_stats is not None:
+                if args.reset_on_offroad:
+                    reset_stats.offroad += int(offroad_mask.sum().item())
+                if args.reset_on_collision:
+                    reset_stats.collision += int(collision_mask.sum().item())
+            if bool(reset_mask.all().item()):
                 episode_steps = 0
         if args.max_episode_steps and episode_steps >= args.max_episode_steps:
             state = _reset_mask(sim, state, None)
+            state = _apply_active_vehicles(state, args.active_vehicles)
+            if reset_stats is not None:
+                reset_stats.max_steps += 1
             episode_steps = 0
         if debug and renderer is None:
             print(summarize(k, result.reward, state.speed))
@@ -582,6 +668,7 @@ def interactive_loop(
             break
         if cmd == "reset":
             session.state = session.sim.reset()
+            session.state = _apply_active_vehicles(session.state, args.active_vehicles)
             step_counter = 0
             episode_steps = 0
             print("State reset.")
@@ -634,6 +721,7 @@ def interactive_loop(
             name = parts[1]
             try:
                 session.state = make_scenario(name)
+                session.state = _apply_active_vehicles(session.state, args.active_vehicles)
                 session.scenario_name = name
                 step_counter = 0
                 episode_steps = 0
@@ -687,6 +775,8 @@ def interactive_loop(
                 None,
                 None,
                 False,
+                None,
+                None,
             )
             step_counter += arg
             if not ok:
@@ -728,6 +818,13 @@ def main() -> None:
     parser.add_argument("--render-trail-length", type=int, default=60)
     parser.add_argument("--render-trail-actor", type=int, default=None)
     parser.add_argument("--render-trail-all", action="store_true")
+    parser.add_argument("--render-inactive", action="store_true")
+    parser.add_argument(
+        "--no-render-highlight-collision", dest="render_highlight_collision", action="store_false"
+    )
+    parser.add_argument(
+        "--no-render-highlight-offroad", dest="render_highlight_offroad", action="store_false"
+    )
     parser.add_argument("--render-velocity", action="store_true")
     parser.add_argument("--render-velocity-scale", type=float, default=0.5)
     parser.add_argument("--render-every", type=int, default=1)
@@ -751,6 +848,12 @@ def main() -> None:
     parser.add_argument("--text-grid", action="store_true")
     parser.add_argument("--text-grid-step", type=int, default=5)
     parser.add_argument("--text-grid-char", default=",")
+    parser.add_argument(
+        "--no-text-highlight-collision", dest="text_highlight_collision", action="store_false"
+    )
+    parser.add_argument(
+        "--no-text-highlight-offroad", dest="text_highlight_offroad", action="store_false"
+    )
     parser.add_argument("--text-bounds", action="store_true")
     parser.add_argument("--text-snapshot", default=None)
     parser.add_argument("--text-snapshot-dir", default=None)
@@ -761,6 +864,9 @@ def main() -> None:
     parser.add_argument("--dump-obs-every", type=int, default=1)
     parser.add_argument("--dump-obs-actor", type=int, default=None)
     parser.add_argument("--auto-reset", action="store_true")
+    parser.add_argument("--no-reset-on-offroad", dest="reset_on_offroad", action="store_false")
+    parser.add_argument("--no-reset-on-collision", dest="reset_on_collision", action="store_false")
+    parser.add_argument("--active-vehicles", type=int, default=None)
     parser.add_argument("--max-episode-steps", type=int, default=0)
     parser.add_argument("--obs-stats", action="store_true")
     parser.add_argument("--obs-stats-every", type=int, default=1)
@@ -774,9 +880,22 @@ def main() -> None:
     parser.add_argument("--trajectory-csv", default=None)
     parser.add_argument("--trajectory-every", type=int, default=1)
     parser.add_argument("--trajectory-actor", type=int, default=None)
+    parser.add_argument("--metrics-csv", default=None)
+    parser.add_argument("--metrics-every", type=int, default=1)
+    parser.add_argument("--action-stats", action="store_true")
+    parser.add_argument("--action-stats-every", type=int, default=1)
+    parser.add_argument("--reset-stats", action="store_true")
+    parser.add_argument("--reset-stats-json", default=None)
+    parser.add_argument("--check-nan", action="store_true")
     parser.add_argument("--load-state", default=None)
     parser.add_argument("--save-state", default=None)
-    parser.add_argument("--policy", default="constant", choices=["constant", "yield", "lane-keep"])
+    parser.add_argument(
+        "--policy", default="constant", choices=["constant", "yield", "lane-keep", "random"]
+    )
+    parser.add_argument("--policy-noise-accel-std", type=float, default=0.0)
+    parser.add_argument("--policy-noise-steer-std", type=float, default=0.0)
+    parser.add_argument("--policy-noise-seed", type=int, default=None)
+    parser.add_argument("--policy-seed", type=int, default=None)
     parser.add_argument("--yield-time", type=float, default=None)
     parser.add_argument("--yield-distance", type=float, default=None)
     parser.add_argument(
@@ -790,10 +909,23 @@ def main() -> None:
         default="baseline",
         choices=["baseline", "sackmann_single", "sackmann_multi"],
     )
+    parser.add_argument("--min-accel", type=float, default=None)
+    parser.add_argument("--max-accel", type=float, default=None)
+    parser.add_argument("--max-steer", type=float, default=None)
+    parser.add_argument("--min-speed", type=float, default=None)
+    parser.add_argument("--max-speed", type=float, default=None)
     parser.add_argument("--debug", action="store_true")
     parser.add_argument("--interactive", action="store_true")
     parser.add_argument("--step-sleep", type=float, default=0.0)
-    parser.set_defaults(summary=True)
+    parser.set_defaults(
+        summary=True,
+        reset_on_offroad=True,
+        reset_on_collision=True,
+        render_highlight_collision=True,
+        render_highlight_offroad=True,
+        text_highlight_collision=True,
+        text_highlight_offroad=True,
+    )
 
     defaults = {action.dest: action.default for action in parser._actions}
     args = parser.parse_args()
@@ -802,9 +934,13 @@ def main() -> None:
     args.render_snapshot_every = max(1, int(args.render_snapshot_every))
     args.text_snapshot_every = max(1, int(args.text_snapshot_every))
     args.trajectory_every = max(1, int(args.trajectory_every))
+    args.metrics_every = max(1, int(args.metrics_every))
+    args.action_stats_every = max(1, int(args.action_stats_every))
     args.step_sleep = max(0.0, float(args.step_sleep))
     if args.reward_breakdown_json:
         args.reward_breakdown = True
+    if args.reset_stats_json:
+        args.reset_stats = True
 
     config = SimulationConfig()
     if args.config:
@@ -835,6 +971,16 @@ def main() -> None:
         config.reward.target_speed = args.target_speed
     if args.reward_mode != defaults["reward_mode"]:
         config.reward.mode = args.reward_mode
+    if args.min_accel is not None:
+        config.limits.min_accel = args.min_accel
+    if args.max_accel is not None:
+        config.limits.max_accel = args.max_accel
+    if args.max_steer is not None:
+        config.limits.max_steer = args.max_steer
+    if args.min_speed is not None:
+        config.limits.min_speed = args.min_speed
+    if args.max_speed is not None:
+        config.limits.max_speed = args.max_speed
 
     if args.print_config:
         print(json.dumps(config_to_dict(config), indent=2))
@@ -844,6 +990,15 @@ def main() -> None:
     yield_distance = (
         config.reward.distance_min if args.yield_distance is None else float(args.yield_distance)
     )
+
+    policy_generator = None
+    if args.policy_seed is not None:
+        policy_generator = torch.Generator(device=config.device)
+        policy_generator.manual_seed(args.policy_seed)
+    noise_generator = None
+    if args.policy_noise_seed is not None:
+        noise_generator = torch.Generator(device=config.device)
+        noise_generator.manual_seed(args.policy_noise_seed)
 
     if args.text_follow_actor is not None:
         args.text_follow = True
@@ -863,17 +1018,28 @@ def main() -> None:
 
     def make_policy(road_map: BaseMap, name: str):
         if name == "yield":
-            return RoundaboutYieldPolicy(
+            policy = RoundaboutYieldPolicy(
                 road_map,
                 target_speed=args.target_speed,
                 yield_time=yield_time,
                 yield_distance=yield_distance,
             )
-        if name == "lane-keep":
-            return LaneKeepPolicy(road_map, target_speed=args.target_speed)
-        if name == "constant":
-            return ConstantSpeedPolicy(road_map, target_speed=args.target_speed)
-        raise ValueError(f"Unknown policy: {name}")
+        elif name == "lane-keep":
+            policy = LaneKeepPolicy(road_map, target_speed=args.target_speed)
+        elif name == "constant":
+            policy = ConstantSpeedPolicy(road_map, target_speed=args.target_speed)
+        elif name == "random":
+            policy = RandomPolicy(config.limits, generator=policy_generator)
+        else:
+            raise ValueError(f"Unknown policy: {name}")
+        if args.policy_noise_accel_std > 0.0 or args.policy_noise_steer_std > 0.0:
+            policy = NoisyPolicyWrapper(
+                policy,
+                accel_std=args.policy_noise_accel_std,
+                steer_std=args.policy_noise_steer_std,
+                generator=noise_generator,
+            )
+        return policy
 
     def make_renderer(road_map: BaseMap) -> PygameRenderer | None:
         if not args.render:
@@ -904,6 +1070,9 @@ def main() -> None:
             zoom=args.render_zoom,
             show_velocity=args.render_velocity,
             velocity_scale=args.render_velocity_scale,
+            show_inactive=args.render_inactive,
+            highlight_collision=args.render_highlight_collision,
+            highlight_offroad=args.render_highlight_offroad,
         )
 
     def make_text_renderer(road_map: BaseMap) -> TextRenderer | None:
@@ -922,6 +1091,8 @@ def main() -> None:
             show_grid=args.text_grid,
             grid_step=args.text_grid_step,
             grid_char=args.text_grid_char,
+            highlight_collision=args.text_highlight_collision,
+            highlight_offroad=args.text_highlight_offroad,
         )
 
     def build_session(map_name: str, policy_name: str, scenario_name: str) -> InteractiveSession:
@@ -948,6 +1119,7 @@ def main() -> None:
             )
 
         state = scenario_factory(scenario_name)
+        state = _apply_active_vehicles(state, args.active_vehicles)
         renderer = make_renderer(road_map)
         text_renderer = make_text_renderer(road_map)
         return InteractiveSession(
@@ -1001,6 +1173,24 @@ def main() -> None:
                     "collision",
                 ]
             )
+    metrics_writer = None
+    if args.metrics_csv:
+        metrics_handle = stack.enter_context(
+            open(args.metrics_csv, "a", encoding="utf-8", newline="")  # noqa: SIM115
+        )
+        metrics_writer = csv.writer(metrics_handle)
+        if metrics_handle.tell() == 0:
+            metrics_writer.writerow(
+                [
+                    "step",
+                    "episode_step",
+                    "mean_reward",
+                    "offroad_rate",
+                    "collision_rate",
+                    "mean_speed",
+                    "active_count",
+                ]
+            )
 
     render_snapshot_dir = None
     if args.render_snapshot_dir:
@@ -1013,10 +1203,12 @@ def main() -> None:
 
     obs_summary = ObsSummary() if args.obs_summary_json else None
     include_breakdown = bool(args.reward_breakdown or args.reward_breakdown_json)
+    reset_stats = ResetStats() if args.reset_stats or args.reset_stats_json else None
 
     session = build_session(args.map, args.policy, args.scenario)
     if args.load_state:
         session.state = _load_state(args.load_state, session.sim.device)
+        session.state = _apply_active_vehicles(session.state, args.active_vehicles)
         session.scenario_name = "loaded"
 
     if args.interactive:
@@ -1057,6 +1249,8 @@ def main() -> None:
             render_snapshot_dir,
             text_snapshot_dir,
             include_breakdown,
+            reset_stats,
+            metrics_writer,
         )
         if session.renderer is not None and args.render_snapshot:
             session.renderer.save_frame(args.render_snapshot)
@@ -1090,6 +1284,25 @@ def main() -> None:
     if obs_summary is not None and args.obs_summary_json:
         with open(args.obs_summary_json, "w", encoding="utf-8") as handle:
             json.dump(obs_summary.summary(), handle, indent=2)
+    if reset_stats is not None:
+        if args.reset_stats:
+            print(
+                "reset_stats",
+                f"offroad={reset_stats.offroad}",
+                f"collision={reset_stats.collision}",
+                f"max_steps={reset_stats.max_steps}",
+            )
+        if args.reset_stats_json:
+            with open(args.reset_stats_json, "w", encoding="utf-8") as handle:
+                json.dump(
+                    {
+                        "offroad": reset_stats.offroad,
+                        "collision": reset_stats.collision,
+                        "max_steps": reset_stats.max_steps,
+                    },
+                    handle,
+                    indent=2,
+                )
     if args.save_state:
         _save_state(
             args.save_state,

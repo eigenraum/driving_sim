@@ -24,6 +24,8 @@ class TextRenderer:
         show_grid: bool = False,
         grid_step: int = 5,
         grid_char: str = ",",
+        highlight_collision: bool = True,
+        highlight_offroad: bool = True,
     ) -> None:
         self.road_map = road_map
         self.width = max(10, int(width))
@@ -38,6 +40,8 @@ class TextRenderer:
         self.show_grid = show_grid
         self.grid_step = max(1, int(grid_step))
         self.grid_char = grid_char[:1] if grid_char else ","
+        self.highlight_collision = highlight_collision
+        self.highlight_offroad = highlight_offroad
         self.bounds = self._infer_bounds()
 
     def _infer_bounds(self) -> tuple[float, float, float, float]:
@@ -194,9 +198,9 @@ class TextRenderer:
                 glyph = str(i % 10)
             else:
                 glyph = self._heading_glyph(float(heading_state[i]))
-            if offroad_list is not None and offroad_list[i]:
+            if self.highlight_offroad and offroad_list is not None and offroad_list[i]:
                 glyph = "!"
-            if collision_list is not None and collision_list[i]:
+            if self.highlight_collision and collision_list is not None and collision_list[i]:
                 glyph = "X"
             grid[row][col] = glyph
 

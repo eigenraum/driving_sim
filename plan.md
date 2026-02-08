@@ -1,6 +1,18 @@
 # Plan
 
 ## Recently Implemented Ideas
+- Added a random policy baseline and noise wrapper for policies.
+- Added policy noise seeding for reproducible stochastic actions.
+- Added CLI overrides for accel/steer/speed limits.
+- Added active-vehicle count control on reset and load.
+- Added action statistics logging with configurable frequency.
+- Added per-step metrics CSV export.
+- Added reset statistics reporting with JSON output.
+- Added NaN/Inf checks for state/action tensors.
+- Added selective reset toggles for offroad vs. collision events.
+- Added render toggles for collision/offroad highlights.
+- Added inactive-vehicle rendering in pygame.
+- Added text highlight toggles for collision/offroad glyphs.
 - Added pygame follow-camera support for an actor.
 - Added pygame zoom control and velocity vector overlays.
 - Added pygame render throttling via `--render-every`.

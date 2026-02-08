@@ -20,6 +20,7 @@ class StepResult:
     obs: torch.Tensor
     reward: torch.Tensor
     info: dict[str, torch.Tensor]
+    action: Action
 
 
 class Simulator:
@@ -66,7 +67,7 @@ class Simulator:
         )
         next_state = self.kinematics.step(state, action, self.config.dt)
         reward, info = self.reward_fn.compute(next_state, action, self.config.dt)
-        return StepResult(state=next_state, obs=obs, reward=reward, info=info)
+        return StepResult(state=next_state, obs=obs, reward=reward, info=info, action=action)
 
     def rollout(self, state: VehicleState, steps: int) -> list[StepResult]:
         results: list[StepResult] = []

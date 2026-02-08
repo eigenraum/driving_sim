@@ -29,6 +29,9 @@ class PygameRenderer:
         zoom: float = 1.0,
         show_velocity: bool = False,
         velocity_scale: float = 0.5,
+        show_inactive: bool = False,
+        highlight_collision: bool = True,
+        highlight_offroad: bool = True,
     ) -> None:
         pygame.init()
         self.road_map = road_map
@@ -51,6 +54,9 @@ class PygameRenderer:
         self.zoom = float(zoom)
         self.show_velocity = show_velocity
         self.velocity_scale = float(velocity_scale)
+        self.show_inactive = show_inactive
+        self.highlight_collision = highlight_collision
+        self.highlight_offroad = highlight_offroad
         self._trail_history: dict[int, list[tuple[float, float]]] = {}
 
         self.center, self.scale = self._infer_view()
@@ -398,12 +404,12 @@ class PygameRenderer:
                 pygame.draw.lines(self.screen, color, False, points, 2)
 
         for i in range(pos.shape[0]):
-            if not bool(active[i]):
+            if not bool(active[i]) and not self.show_inactive:
                 continue
-            color = (0, 180, 255)
-            if offroad is not None and offroad[i]:
+            color = (0, 180, 255) if bool(active[i]) else (80, 80, 80)
+            if self.highlight_offroad and offroad is not None and offroad[i]:
                 color = (255, 165, 0)
-            if collision is not None and collision[i]:
+            if self.highlight_collision and collision is not None and collision[i]:
                 color = (255, 80, 80)
             self._draw_vehicle(
                 float(pos[i, 0]),

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import torch
 
+from .config import VehicleLimits
 from .maps import BaseMap, RoundaboutMap
 from .state import Action, VehicleState
 from .utils import wrap_angle
@@ -38,6 +39,55 @@ class ConstantSpeedPolicy(BasePolicy):
         steer = torch.where(state.active, steer, torch.zeros_like(steer))
 
         return Action(accel=accel, steer=steer)
+
+
+class RandomPolicy(BasePolicy):
+    def __init__(
+        self,
+        limits: VehicleLimits,
+        generator: torch.Generator | None = None,
+    ) -> None:
+        self.limits = limits
+        self.generator = generator
+
+    def act(self, obs: torch.Tensor, state: VehicleState) -> Action:
+        device = state.pos.device
+        accel = torch.rand(state.speed.shape, device=device, generator=self.generator)
+        accel = accel * (self.limits.max_accel - self.limits.min_accel) + self.limits.min_accel
+        steer = torch.rand(state.speed.shape, device=device, generator=self.generator)
+        steer = steer * (2.0 * self.limits.max_steer) - self.limits.max_steer
+
+        accel = torch.where(state.active, accel, torch.zeros_like(accel))
+        steer = torch.where(state.active, steer, torch.zeros_like(steer))
+        return Action(accel=accel, steer=steer)
+
+
+class NoisyPolicyWrapper(BasePolicy):
+    def __init__(
+        self,
+        base: BasePolicy,
+        accel_std: float = 0.0,
+        steer_std: float = 0.0,
+        generator: torch.Generator | None = None,
+    ) -> None:
+        self.base = base
+        self.accel_std = float(accel_std)
+        self.steer_std = float(steer_std)
+        self.generator = generator
+
+    def act(self, obs: torch.Tensor, state: VehicleState) -> Action:
+        action = self.base.act(obs, state)
+        if self.accel_std > 0:
+            noise = torch.randn(
+                action.accel.shape, device=action.accel.device, generator=self.generator
+            )
+            action = Action(accel=action.accel + noise * self.accel_std, steer=action.steer)
+        if self.steer_std > 0:
+            noise = torch.randn(
+                action.steer.shape, device=action.steer.device, generator=self.generator
+            )
+            action = Action(accel=action.accel, steer=action.steer + noise * self.steer_std)
+        return action
 
 
 class RoundaboutYieldPolicy(BasePolicy):
