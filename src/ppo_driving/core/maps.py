@@ -533,11 +533,11 @@ class RoundaboutMap(BaseMap):
         offset_vec = pos - center
         offset = lane_dir[..., 0] * offset_vec[..., 1] - lane_dir[..., 1] * offset_vec[..., 0]
         half_ring = self.lane_width / 2.0
-        half_arm = self.arm_width / 2.0
+        arm_lane_half = (self.arm_width / float(self.arm_lanes)) / 2.0
         half = torch.where(
             segment == 0,
             torch.full_like(offset, half_ring),
-            torch.full_like(offset, half_arm),
+            torch.full_like(offset, arm_lane_half),
         )
         dl = half - offset
         dr = half + offset
@@ -602,23 +602,30 @@ class RoundaboutMap(BaseMap):
         r = torch.sqrt(x**2 + y**2)
         dist_ring = torch.abs(r - self.radius)
 
+        arm_lane_width = self.arm_width / float(self.arm_lanes)
+        half_arm = self.arm_width / 2.0
+        lane_idx_y = torch.floor((y + half_arm) / arm_lane_width).clamp(0, self.arm_lanes - 1)
+        lane_center_y = -half_arm + arm_lane_width * (lane_idx_y + 0.5)
+        lane_idx_x = torch.floor((x + half_arm) / arm_lane_width).clamp(0, self.arm_lanes - 1)
+        lane_center_x = -half_arm + arm_lane_width * (lane_idx_x + 0.5)
+
         x_east = torch.clamp(x, self.radius, self.radius + self.arm_length)
-        dist_east = torch.sqrt((x - x_east) ** 2 + y**2)
+        dist_east = torch.sqrt((x - x_east) ** 2 + (y - lane_center_y) ** 2)
         s_east = self.radius + self.arm_length - x_east
         heading_east = torch.full_like(x, math.pi)
 
         x_west = torch.clamp(x, -self.radius - self.arm_length, -self.radius)
-        dist_west = torch.sqrt((x - x_west) ** 2 + y**2)
+        dist_west = torch.sqrt((x - x_west) ** 2 + (y - lane_center_y) ** 2)
         s_west = x_west + self.radius + self.arm_length
         heading_west = torch.zeros_like(x)
 
         y_north = torch.clamp(y, self.radius, self.radius + self.arm_length)
-        dist_north = torch.sqrt(x**2 + (y - y_north) ** 2)
+        dist_north = torch.sqrt((x - lane_center_x) ** 2 + (y - y_north) ** 2)
         s_north = self.radius + self.arm_length - y_north
         heading_north = torch.full_like(x, -math.pi / 2.0)
 
         y_south = torch.clamp(y, -self.radius - self.arm_length, -self.radius)
-        dist_south = torch.sqrt(x**2 + (y - y_south) ** 2)
+        dist_south = torch.sqrt((x - lane_center_x) ** 2 + (y - y_south) ** 2)
         s_south = y_south + self.radius + self.arm_length
         heading_south = torch.full_like(x, math.pi / 2.0)
 
@@ -636,12 +643,8 @@ class RoundaboutMap(BaseMap):
 
         x_ring = self.radius * torch.cos(angle)
         y_ring = self.radius * torch.sin(angle)
-        x_stack = torch.stack(
-            [x_ring, x_east, torch.zeros_like(x), x_west, torch.zeros_like(x)], dim=-1
-        )
-        y_stack = torch.stack(
-            [y_ring, torch.zeros_like(y), y_north, torch.zeros_like(y), y_south], dim=-1
-        )
+        x_stack = torch.stack([x_ring, x_east, lane_center_x, x_west, lane_center_x], dim=-1)
+        y_stack = torch.stack([y_ring, lane_center_y, y_north, lane_center_y, y_south], dim=-1)
 
         gather = idx.unsqueeze(-1)
         s_sel = torch.gather(s_stack, -1, gather).squeeze(-1)

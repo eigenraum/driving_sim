@@ -24,3 +24,11 @@ def test_roundabout_segment_id() -> None:
     wrap_mask = road_map.wrap_mask(segments)
     assert wrap_mask[0, -1].item() is True
     assert wrap_mask[0, 0].item() is False
+
+
+def test_roundabout_arm_lane_boundaries() -> None:
+    road_map = RoundaboutMap(radius=10.0, lane_width=4.0, arm_length=20.0, arm_lanes=2)
+    pos = torch.tensor([[[12.0, 2.0]]])
+    dl, dr = road_map.distance_to_boundaries(pos)
+    torch.testing.assert_close(dl, torch.tensor([[2.0]]))
+    torch.testing.assert_close(dr, torch.tensor([[2.0]]))
