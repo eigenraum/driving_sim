@@ -4,6 +4,8 @@
 - Implemented bidirectional entry/exit lanes on roundabout arms (per-lane headings + s-coordinates + entry detection).
 - Added a text-mode live renderer for training runs to debug headless/terminal sessions.
 - Added roundabout boundary ray intersections so observations stop at arms and ring.
+- Added a roundabout yield policy (baseline heuristic for merging priority).
+- Added text renderer headers for live telemetry during CLI runs.
 
 ## Previous Tasks (Completed)
 - Implemented Chapter 3 simulator core with kinematic bicycle model, vectorized batched simulation, and modular components.

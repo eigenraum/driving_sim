@@ -8,7 +8,7 @@ import torch
 from ppo_driving.core.config import SimulationConfig
 from ppo_driving.core.config_loader import apply_config, load_yaml_config
 from ppo_driving.core.maps import BaseMap, CircleMap, OvalMap, RoundaboutMap, StraightMap
-from ppo_driving.core.policy import ConstantSpeedPolicy
+from ppo_driving.core.policy import ConstantSpeedPolicy, RoundaboutYieldPolicy
 from ppo_driving.core.rewards import RewardFunction
 from ppo_driving.core.simulator import Simulator
 from ppo_driving.viz.pygame_viz import PygameRenderer
@@ -69,7 +69,20 @@ def run_steps(
             if not renderer.render(state, info_text=info_text, obs=obs):
                 return state, False
         if text_renderer is not None:
-            text = text_renderer.render(state, actor=args.obs_actor, clear=not args.text_no_clear)
+            header = None
+            if args.text_stats:
+                offroad = float(result.info["offroad"].float().mean().item())
+                collision = float(result.info["collision"].float().mean().item())
+                header = (
+                    f"step={k} mean_reward={result.reward.mean().item():.3f} "
+                    f"offroad={offroad:.2f} collision={collision:.2f}"
+                )
+            text = text_renderer.render(
+                state,
+                actor=args.obs_actor,
+                clear=not args.text_no_clear,
+                header=header,
+            )
             print(text, flush=True)
         if debug and renderer is None:
             print(summarize(k, result.reward, state.speed))
@@ -141,6 +154,10 @@ def main() -> None:
     parser.add_argument("--text-width", type=int, default=80)
     parser.add_argument("--text-height", type=int, default=40)
     parser.add_argument("--text-no-clear", action="store_true")
+    parser.add_argument("--text-stats", action="store_true")
+    parser.add_argument("--policy", default="constant", choices=["constant", "yield"])
+    parser.add_argument("--yield-time", type=float, default=None)
+    parser.add_argument("--yield-distance", type=float, default=None)
     parser.add_argument("--target-speed", type=float, default=8.0)
     parser.add_argument(
         "--reward-mode",
@@ -184,7 +201,19 @@ def main() -> None:
         config.reward.mode = args.reward_mode
 
     road_map = build_map(args.map, config)
-    policy = ConstantSpeedPolicy(road_map, target_speed=args.target_speed)
+    yield_time = config.reward.time_gap_min if args.yield_time is None else float(args.yield_time)
+    yield_distance = (
+        config.reward.distance_min if args.yield_distance is None else float(args.yield_distance)
+    )
+    if args.policy == "yield":
+        policy = RoundaboutYieldPolicy(
+            road_map,
+            target_speed=args.target_speed,
+            yield_time=yield_time,
+            yield_distance=yield_distance,
+        )
+    else:
+        policy = ConstantSpeedPolicy(road_map, target_speed=args.target_speed)
     reward_fn = RewardFunction(config.reward, road_map, config.geometry)
 
     sim = Simulator(config, road_map, policy, reward_fn)

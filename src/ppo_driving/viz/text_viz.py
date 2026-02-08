@@ -56,6 +56,7 @@ class TextRenderer:
         state: VehicleState,
         actor: int | None = None,
         clear: bool = True,
+        header: str | None = None,
     ) -> str:
         min_x, max_x, min_y, max_y = self.bounds
         xs = torch.linspace(min_x, max_x, self.width)
@@ -98,6 +99,9 @@ class TextRenderer:
             grid[row][col] = glyph
 
         lines = ["".join(row) for row in grid]
+        if header:
+            header_lines = header.splitlines()
+            lines = header_lines + lines
         text = "\n".join(lines)
         if clear:
             text = "\x1b[2J\x1b[H" + text
